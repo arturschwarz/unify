@@ -1,0 +1,9 @@
+// Signing for the app. Without a local override the app is signed ad hoc, and an ad-hoc
+// signature changes with every build, so macOS asks again for keychain access after each one.
+// To sign with a stable identity, create Config/Local.xcconfig (not committed), for example:
+//
+//   CODE_SIGN_IDENTITY = Apple Development
+//   DEVELOPMENT_TEAM = <your team ID>
+//
+// `security find-identity -v -p codesigning` lists the identities on this Mac.
+#include? "Local.xcconfig"

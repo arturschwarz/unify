@@ -1,0 +1,69 @@
+name: Unify
+options:
+  bundleIdPrefix: in.unify
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Unify:
+    type: application
+    platform: macOS
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    sources:
+      - path: Unify
+    info:
+      path: Unify/Info.plist
+      properties:
+        CFBundleDisplayName: Unify
+        CFBundleName: Unify
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.music
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSPrincipalClass: NSApplication
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: in.unify.mac
+        PRODUCT_NAME: Unify
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  # Unit tests compile the app's sources directly (without the @main entry point),
+  # so they run without launching the app.
+  UnifyTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: UnifyTests
+      - path: Unify
+        excludes:
+          - "App/UnifyApp.swift"
+          - "Info.plist"
+          - "Assets.xcassets"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: in.unify.mac.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Unify:
+    build:
+      targets:
+        Unify: all
+        UnifyTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - UnifyTests

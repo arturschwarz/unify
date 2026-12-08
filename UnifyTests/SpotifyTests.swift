@@ -1,0 +1,210 @@
+import CryptoKit
+import XCTest
+
+/// Contracts checked with hand-built messages (doubles). Nothing here talks to Spotify.
+final class SpotifyTests: XCTestCase {
+    func testProtoRoundTrip() throws {
+        let data = proto { message in
+            message.int(1, 3)
+            message.int(2, -2)
+            message.string(3, "hello")
+            message.message(4) { $0.string(1, "inner") }
+            message.message(4) { $0.string(1, "second") }
+            message.bool(5, true)
+        }
+        let decoded = try Proto(data)
+        XCTAssertEqual(decoded.number(1), 3)
+        XCTAssertEqual(decoded.number(2), -2)
+        XCTAssertEqual(decoded.text(3), "hello")
+        XCTAssertEqual(decoded.messages(4).compactMap { $0.text(1) }, ["inner", "second"])
+        XCTAssertEqual(decoded.number(5), 1)
+    }
+
+    func testZigZag() {
+        XCTAssertEqual(unZigZag(0), 0)
+        XCTAssertEqual(unZigZag(1), -1)
+        XCTAssertEqual(unZigZag(2), 1)
+        XCTAssertEqual(unZigZag(808), 404)
+        XCTAssertEqual(unZigZag(807), -404)
+    }
+
+    func testTruncatedProtoThrows() {
+        XCTAssertThrowsError(try Proto(Data([0x0a, 0x05, 0x61])))
+    }
+
+    func testGIDBase62RoundTrip() throws {
+        var one = Data(repeating: 0, count: 16)
+        one[15] = 1
+        XCTAssertEqual(SpotifyIDs.uri(kind: "track", gid: one), "spotify:track:0000000000000000000001")
+        XCTAssertNil(SpotifyIDs.uri(kind: "track", gid: Data(repeating: 1, count: 15)))
+        for _ in 0..<50 {
+            let gid = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+            let uri = try XCTUnwrap(SpotifyIDs.uri(kind: "track", gid: gid))
+            let id = String(uri.split(separator: ":")[2])
+            XCTAssertEqual(id.count, 22)
+            XCTAssertEqual(decodeBase62(id), gid)
+        }
+    }
+
+    func testCanonicalURI() {
+        XCTAssertEqual(SpotifyIDs.canonical("spotify:user:someone:playlist:37i9dQZF1DXcBWIGoYBM5M"), "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M")
+        XCTAssertNil(SpotifyIDs.canonical("spotify:episode:37i9dQZF1DXcBWIGoYBM5M"))
+        XCTAssertNil(SpotifyIDs.canonical("spotify:track:short"))
+    }
+
+    func testLargestImage() {
+        let small = "https://i.scdn.co/image/ab67616d00004851" + String(repeating: "a", count: 24)
+        XCTAssertEqual(SpotifyIDs.largestImage(small)?.absoluteString, "https://i.scdn.co/image/ab67616d0000b273" + String(repeating: "a", count: 24))
+    }
+
+    func testHashcashSolutionMeetsTheCondition() async throws {
+        let prefix = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        let context = Data("login-context".utf8)
+        let suffix = try await Hashcash.solve(context: context, prefix: prefix, bits: 10)
+        XCTAssertEqual(suffix.count, 16)
+        // Independent check of the condition: trailing zero bits of the digest's last 8 bytes.
+        let digest = Array(Insecure.SHA1.hash(data: prefix + suffix))
+        let last = digest[12..<20].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        XCTAssertGreaterThanOrEqual(last.trailingZeroBitCount, 10)
+        // The suffix starts with seed + counter and ends with the counter.
+        let seed = Array(Insecure.SHA1.hash(data: context))[12..<20].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        let first = suffix.prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        let counter = suffix.suffix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        XCTAssertEqual(first, seed &+ counter)
+    }
+
+    func testRootlistSkipsFoldersAndRemovedPlaylists() throws {
+        let kept = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"
+        let removed = "spotify:playlist:1111111111111111111111"
+        let data = proto { list in
+            list.int(2, 3)
+            list.message(5) { contents in
+                contents.int(1, 0)
+                contents.message(3) { $0.string(1, "spotify:start-group:abc:Folder") }
+                contents.message(3) { $0.string(1, kept) }
+                contents.message(3) { $0.string(1, removed) }
+                contents.message(4) { _ in }
+                contents.message(4) { meta in
+                    meta.message(2) { $0.string(1, "Road trip") }
+                    meta.int(3, 42)
+                    meta.string(5, "owner")
+                }
+                contents.message(4) { meta in meta.int(9, 808) }
+            }
+        }
+        let page = try SpotifyDecoding.rootlistPage(data)
+        XCTAssertEqual(page.items.map(\.id), [kept])
+        XCTAssertEqual(page.items.first?.title, "Road trip")
+        XCTAssertEqual(page.items.first?.subtitle, "42 songs")
+        XCTAssertEqual(page.items.first?.owner, "owner")
+        XCTAssertEqual(page.rawCount, 3)
+        XCTAssertFalse(page.hasMore)
+    }
+
+    func testTrackMetadataDecodesZigZagDurationAndAlbum() throws {
+        var gid = Data(repeating: 0, count: 16)
+        gid[15] = 7
+        var albumGID = Data(repeating: 0, count: 16)
+        albumGID[15] = 9
+        let cover = Data(repeating: 0xab, count: 20)
+        let track = try Proto(proto { track in
+            track.bytes(1, gid)
+            track.string(2, "Song")
+            track.message(3) { album in
+                album.bytes(1, albumGID)
+                album.string(2, "Record")
+                album.message(17) { group in group.message(1) { image in image.bytes(1, cover); image.int(3, 1280) } }
+            }
+            track.message(4) { $0.string(2, "Artist A") }
+            track.message(4) { $0.string(2, "Artist B") }
+            track.int(7, 2 * 215_000)
+        })
+        let music = try XCTUnwrap(SpotifyDecoding.track(track))
+        XCTAssertEqual(music.id, "spotify:track:0000000000000000000007")
+        XCTAssertEqual(music.subtitle, "Artist A, Artist B")
+        XCTAssertEqual(music.album, "Record")
+        XCTAssertEqual(music.durationMs, 215_000)
+        XCTAssertEqual(music.imageURL?.absoluteString, "https://i.scdn.co/image/" + cover.hex)
+    }
+
+    func testMetadataExtensionsSkipRefusedEntities() throws {
+        let good = "spotify:track:0000000000000000000007"
+        let refused = "spotify:track:0000000000000000000008"
+        let data = proto { response in
+            response.message(2) { array in
+                array.message(1) { $0.int(1, 200) }
+                array.message(3) { entity in
+                    entity.message(1) { $0.int(1, 200) }
+                    entity.string(2, good)
+                    entity.message(3) { $0.bytes(2, Data([1, 2, 3])) }
+                }
+                array.message(3) { entity in
+                    entity.message(1) { $0.int(1, 404) }
+                    entity.string(2, refused)
+                    entity.message(3) { $0.bytes(2, Data([4])) }
+                }
+            }
+        }
+        XCTAssertEqual(try SpotifyDecoding.metadataExtensions(data), [good: Data([1, 2, 3])])
+    }
+
+    func testProfileReadsDisplayNameAndPicture() {
+        let wrapped: JSONObject = ["profile": ["name": "Alex", "image_url": "https://i.scdn.co/image/ab6775700000ee85aa"]]
+        let profile = SpotifyDecoding.profile(wrapped, username: "examplelistener")
+        XCTAssertEqual(profile.displayName, "Alex")
+        XCTAssertEqual(profile.imageURL?.host, "i.scdn.co")
+
+        let listed: JSONObject = ["display_name": "  ", "name": "Julia", "images": [["url": "https://evil.example/a.jpg"], ["url": "https://i.scdn.co/image/b"]]]
+        let other = SpotifyDecoding.profile(listed, username: "julia")
+        XCTAssertEqual(other.displayName, "Julia", "a blank name is skipped")
+        XCTAssertEqual(other.imageURL?.lastPathComponent, "b", "only Spotify's image hosts are used")
+
+        XCTAssertNil(SpotifyDecoding.profile([:], username: "x").displayName)
+    }
+
+    func testPlaylistCoverIsAGridOfFourAlbumsOrTheFirstOne() {
+        func track(_ n: Int, image: String?) -> Music {
+            Music(id: "spotify:track:\(n)", title: "\(n)", subtitle: "", kind: .track, imageURL: image.flatMap { URL(string: "https://i.scdn.co/image/\($0)") })
+        }
+        let sameAlbum = [track(1, image: "a"), track(2, image: "a"), track(3, image: nil), track(4, image: "b"), track(5, image: "c")]
+        XCTAssertEqual(playlistCover(from: sameAlbum).map(\.lastPathComponent), ["a"], "three albums are not enough for a grid")
+        let four = sameAlbum + [track(6, image: "b"), track(7, image: "d"), track(8, image: "e")]
+        XCTAssertEqual(playlistCover(from: four).map(\.lastPathComponent), ["a", "b", "c", "d"], "the first four different albums, in order")
+        XCTAssertEqual(playlistCover(from: []), [])
+    }
+
+    func testSearchLeavesOutVideoEntries() throws {
+        let data = proto { response in
+            response.message(1) { hit in
+                hit.string(1, "spotify:track:0000000000000000000007")
+                hit.string(2, "Audio")
+                hit.message(5) { track in
+                    track.message(4) { $0.string(2, "Singer") }
+                    track.message(18) { $0.int(1, 200) }
+                }
+            }
+            response.message(1) { hit in
+                hit.string(1, "spotify:track:0000000000000000000008")
+                hit.string(2, "Video")
+                hit.message(5) { $0.int(14, 3) }
+            }
+        }
+        let results = try SpotifyDecoding.search(data)
+        XCTAssertEqual(results.map(\.title), ["Audio"])
+        XCTAssertEqual(results.first?.durationMs, 200_000)
+        XCTAssertEqual(results.first?.subtitle, "Singer")
+    }
+
+    private func decodeBase62(_ text: String) -> Data {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        for character in text {
+            var carry = SpotifyIDs.base62.firstIndex(of: character)!
+            for index in stride(from: 15, through: 0, by: -1) {
+                let value = Int(bytes[index]) * 62 + carry
+                bytes[index] = UInt8(value & 0xff)
+                carry = value >> 8
+            }
+        }
+        return Data(bytes)
+    }
+}

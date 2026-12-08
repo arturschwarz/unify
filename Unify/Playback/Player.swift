@@ -1,0 +1,276 @@
+import AVFoundation
+import AppKit
+import MediaPlayer
+import Observation
+
+/// How each kind of track becomes audio. Spotify supplies metadata only: its tracks play through
+/// their YouTube Music match. SoundCloud streams are plain MP3 or unencrypted HLS.
+enum PlaybackSource {
+    struct Prepared {
+        let item: AVPlayerItem
+        let loader: YouTubeResourceLoader?
+        /// The YouTube video that plays, when the audio comes from YouTube Music.
+        let videoID: String?
+    }
+
+    static func prepare(_ music: Music) async throws -> Prepared {
+        if music.id.hasPrefix(YouTubeIDs.track) {
+            return try await youtube(String(music.id.dropFirst(YouTubeIDs.track.count)))
+        }
+        if music.id.hasPrefix(SoundCloudIDs.track), let id = Int64(music.id.dropFirst(SoundCloudIDs.track.count)) {
+            let stream = try await SoundCloud.shared.stream(id)
+            return Prepared(item: AVPlayerItem(asset: AVURLAsset(url: stream.url)), loader: nil, videoID: nil)
+        }
+        if music.id.hasPrefix("spotify:track:") {
+            let query = MatchQuery(key: music.id, title: music.title, artists: music.subtitle, durationMs: music.durationMs, album: music.album)
+            guard let videoID = await TrackMatcher.resolve(query) else {
+                throw YouTubeFailure(message: "No YouTube Music recording matches “\(music.title)”.")
+            }
+            return try await youtube(videoID)
+        }
+        throw YouTubeFailure(message: "This item cannot be played.")
+    }
+
+    private static func youtube(_ videoID: String) async throws -> Prepared {
+        // Resolved before the item exists, so an unplayable video fails here with its reason.
+        _ = try await YouTubeMusic.shared.stream(videoID)
+        let (asset, loader) = YouTubeResourceLoader.asset(videoID: videoID)
+        return Prepared(item: AVPlayerItem(asset: asset), loader: loader, videoID: videoID)
+    }
+}
+
+/// The queue and the AVPlayer that plays it, with the system's Now Playing and media keys.
+@MainActor
+@Observable
+final class Player {
+    static let shared = Player()
+
+    private(set) var queue: [Music] = []
+    private(set) var index: Int?
+    private(set) var isPlaying = false
+    private(set) var isLoading = false
+    private(set) var position: Double = 0
+    private(set) var duration: Double = 0
+    private(set) var message: String?
+    var volume: Float = UserDefaults.standard.object(forKey: "player.volume") as? Float ?? 0.8 {
+        didSet {
+            engine.volume = volume
+            UserDefaults.standard.set(volume, forKey: "player.volume")
+        }
+    }
+
+    var current: Music? { index.flatMap { queue.indices.contains($0) ? queue[$0] : nil } }
+    var hasNext: Bool { index.map { $0 + 1 < queue.count } ?? false }
+
+    @ObservationIgnored let engine = AVPlayer()
+    @ObservationIgnored let meter = SignalMeter()
+    @ObservationIgnored private var loader: YouTubeResourceLoader?
+    @ObservationIgnored private var generation = 0
+    /// While a seek is under way, the periodic time still reports the old position; it is ignored
+    /// until the seek completes, so the position does not jump back and forth.
+    @ObservationIgnored private var seeking = false
+    @ObservationIgnored private var seeks = 0
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
+    @ObservationIgnored private var failureObserver: NSObjectProtocol?
+    @ObservationIgnored private var rateObservation: NSKeyValueObservation?
+    @ObservationIgnored private var artwork: (URL, MPMediaItemArtwork)?
+
+    init() {
+        engine.volume = volume
+        engine.automaticallyWaitsToMinimizeStalling = true
+        timeObserver = engine.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated { self?.tick(time) }
+        }
+        rateObservation = engine.observe(\.timeControlStatus) { [weak self] player, _ in
+            let status = player.timeControlStatus
+            Task { @MainActor in
+                self?.isPlaying = status != .paused
+                self?.updateNowPlaying()
+            }
+        }
+        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, (note.object as? AVPlayerItem) === self.engine.currentItem else { return }
+                if self.hasNext { self.next() } else { self.isPlaying = false }
+            }
+        }
+        failureObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, (note.object as? AVPlayerItem) === self.engine.currentItem else { return }
+                let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                self.message = error?.localizedDescription ?? "Playback stopped."
+            }
+        }
+        setUpRemoteCommands()
+    }
+
+    // MARK: Controls
+
+    func play(_ tracks: [Music], startAt start: Int) {
+        let playable = tracks.filter { $0.kind == .track }
+        guard !playable.isEmpty else { return }
+        let target = tracks.indices.contains(start) ? tracks[start] : playable[0]
+        queue = playable
+        let position = playable.firstIndex { $0 == target } ?? 0
+        load(position)
+    }
+
+    func togglePlayPause() {
+        if engine.currentItem == nil {
+            if let index { load(index) }
+            return
+        }
+        if engine.timeControlStatus == .paused { engine.play() } else { engine.pause() }
+    }
+
+    func next() {
+        guard let index, index + 1 < queue.count else { return }
+        load(index + 1)
+    }
+
+    /// Past the first three seconds, back to the start of the song; otherwise the song before.
+    func previous() {
+        guard let index else { return }
+        if position > 3 || index == 0 {
+            seek(to: 0)
+        } else {
+            load(index - 1)
+        }
+    }
+
+    func seek(to seconds: Double) {
+        seeks += 1
+        let attempt = seeks
+        seeking = true
+        position = seconds
+        engine.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                // A later seek or a new track supersedes this one.
+                guard let self, attempt == self.seeks else { return }
+                self.seeking = false
+                let now = self.engine.currentTime()
+                if now.isNumeric { self.position = now.seconds }
+                self.updateNowPlaying()
+            }
+        }
+        updateNowPlaying()
+    }
+
+    func jump(to position: Int) {
+        guard queue.indices.contains(position) else { return }
+        load(position)
+    }
+
+    // MARK: Loading
+
+    private func load(_ position: Int) {
+        generation += 1
+        let attempt = generation
+        seeks += 1
+        seeking = false
+        index = position
+        self.position = 0
+        duration = Double(queue[position].durationMs) / 1000
+        message = nil
+        isLoading = true
+        loader?.cancelAll()
+        loader = nil
+        engine.replaceCurrentItem(with: nil)
+        updateNowPlaying()
+        let music = queue[position]
+        Task {
+            do {
+                let prepared = try await PlaybackSource.prepare(music)
+                if let track = try? await prepared.item.asset.loadTracks(withMediaType: .audio).first {
+                    prepared.item.audioMix = meter.audioMix(for: track)
+                }
+                guard attempt == generation else {
+                    prepared.loader?.cancelAll()
+                    return
+                }
+                loader = prepared.loader
+                isLoading = false
+                engine.replaceCurrentItem(with: prepared.item)
+                engine.play()
+                updateNowPlaying()
+            } catch {
+                guard attempt == generation else { return }
+                isLoading = false
+                message = error.localizedDescription
+                // An unplayable track is skipped, as a playlist would be in the Android app.
+                if hasNext {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    if attempt == generation { next() }
+                }
+            }
+        }
+    }
+
+    private func tick(_ time: CMTime) {
+        guard engine.currentItem != nil, time.isNumeric else { return }
+        if let itemDuration = engine.currentItem?.duration, itemDuration.isNumeric, itemDuration.seconds > 0 {
+            duration = itemDuration.seconds
+        }
+        if !seeking { position = time.seconds }
+    }
+
+    // MARK: Now Playing
+
+    private func updateNowPlaying() {
+        let center = MPNowPlayingInfoCenter.default()
+        guard let music = current else {
+            center.nowPlayingInfo = nil
+            center.playbackState = .stopped
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: music.title,
+            MPMediaItemPropertyArtist: music.subtitle,
+            MPMediaItemPropertyAlbumTitle: music.album,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+        ]
+        if let (url, art) = artwork, url == music.imageURL { info[MPMediaItemPropertyArtwork] = art }
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
+        if let url = music.imageURL, artwork?.0 != url {
+            Task {
+                guard let (data, _) = try? await HTTP.session.data(from: url), let image = NSImage(data: data) else { return }
+                let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                artwork = (url, art)
+                updateNowPlaying()
+            }
+        }
+    }
+
+    private func setUpRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { self?.engine.play() }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { self?.engine.pause() }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { self?.togglePlayPause() }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { self?.next() }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            MainActor.assumeIsolated { self?.previous() }
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            MainActor.assumeIsolated { self?.seek(to: event.positionTime) }
+            return .success
+        }
+    }
+}
