@@ -75,6 +75,7 @@ struct ContentView: View {
                 ToolbarItem(placement: .primaryAction) { HeaderControls() }
             }
         }
+        .toolbarBackground(Theme.background, for: .windowToolbar)
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .fileImporter(isPresented: $model.importingPlaylist, allowedContentTypes: [.commaSeparatedText, .plainText],
                       allowsMultipleSelection: true) { result in
@@ -175,6 +176,8 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(Theme.raised)
         .environment(\.sidebarRowSize, .large)
         // A double-click (the primary action) plays the whole list.
         .contextMenu(forSelectionType: SidebarItem.self) { items in
@@ -242,6 +245,7 @@ struct SidebarView: View {
 
     private func rowFeedback<Content: View>(_ target: SidebarTarget, @ViewBuilder content: () -> Content) -> some View {
         content()
+            .rowForeground()
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .scaleEffect(pressed == target ? 0.97 : 1, anchor: .leading)
@@ -495,7 +499,7 @@ struct SectionReorderLayer: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Rectangle()
-                .fill(.regularMaterial)
+                .fill(Theme.raised)
                 .padding(.top, reorder.top - Self.padding)
             VStack(spacing: Self.spacing) {
                 ForEach(reorder.sections) { section in
@@ -530,7 +534,7 @@ struct SectionReorderLayer: View {
         }
         .padding(.horizontal, 10)
         .frame(height: Self.cardHeight)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -556,11 +560,13 @@ struct SymbolTile: View {
     let symbol: String
     let colors: [Color]
     var size = sidebarArtworkSize
+    /// The symbol's colour: white on the services' colours, dark on the theme's lime.
+    var glyph = Color.white
 
     var body: some View {
         RoundedRectangle(cornerRadius: Artwork.cornerRadius(for: size))
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay { Image(systemName: symbol).font(.system(size: size * 0.44, weight: .semibold)).foregroundStyle(.white) }
+            .overlay { Image(systemName: symbol).font(.system(size: size * 0.44, weight: .semibold)).foregroundStyle(glyph) }
             .frame(width: size, height: size)
     }
 }
@@ -642,6 +648,7 @@ struct CollectionView: View {
                         } label: {
                             Label("Play", systemImage: "play.fill")
                         }
+                        .buttonStyle(AccentButtonStyle())
                         .disabled(tracks.isEmpty)
                         Button {
                             player.play(tracks.shuffled(), startAt: 0, context: context)

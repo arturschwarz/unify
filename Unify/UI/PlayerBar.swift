@@ -37,7 +37,7 @@ struct PlayerBar: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
-        .background(.bar)
+        .background(Theme.raised)
         .overlay(alignment: .top) { Divider() }
     }
 }
@@ -70,8 +70,11 @@ struct TransportControls: View {
                 if player.isLoading {
                     ProgressView().controlSize(scale > 1 ? .regular : .small).frame(width: 30 * scale, height: 30 * scale)
                 } else {
+                    // A dark symbol in a lime circle.
                     Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 30 * scale))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(Theme.onAccent, Theme.accent)
                 }
             }
             .help(player.isPlaying ? "Pause" : "Play")

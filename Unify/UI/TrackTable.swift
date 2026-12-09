@@ -20,9 +20,9 @@ struct TrackTable: View {
         Table(rows, selection: $selection) {
             TableColumn("") { row in
                 if player.current == row.music {
-                    Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(.tint)
+                    NowPlayingMark(playing: player.isPlaying)
                 } else {
-                    Text("\(row.id + 1)").foregroundStyle(.secondary).monospacedDigit()
+                    Text("\(row.id + 1)").foregroundStyle(.secondary).monospacedDigit().rowForeground()
                 }
             }
             .width(36)
@@ -33,15 +33,18 @@ struct TrackTable: View {
                         .fontWeight(player.current == row.music ? .semibold : .regular)
                 }
                 .padding(.vertical, 4)
+                .rowForeground()
             }
             .width(min: 160, ideal: 240)
-            TableColumn("Artist") { row in Text(row.music.subtitle).lineLimit(1).foregroundStyle(.secondary) }
-            TableColumn("Album") { row in Text(row.music.album).lineLimit(1).foregroundStyle(.secondary) }
-            TableColumn("Source") { row in Text(row.music.source.label).foregroundStyle(.secondary) }
+            TableColumn("Artist") { row in Text(row.music.subtitle).lineLimit(1).foregroundStyle(.secondary).rowForeground() }
+            TableColumn("Album") { row in Text(row.music.album).lineLimit(1).foregroundStyle(.secondary).rowForeground() }
+            TableColumn("Source") { row in Text(row.music.source.label).foregroundStyle(.secondary).rowForeground() }
                 .width(min: 100, ideal: 116, max: 140)
-            TableColumn("Time") { row in Text(row.music.duration).monospacedDigit().foregroundStyle(.secondary) }
+            TableColumn("Time") { row in Text(row.music.duration).monospacedDigit().foregroundStyle(.secondary).rowForeground() }
                 .width(min: 50, ideal: 64, max: 80)
         }
+        // The page's ground shows through, not the table's own.
+        .scrollContentBackground(.hidden)
         .contextMenu(forSelectionType: Int.self) { ids in
             if let first = ids.min() {
                 Button("Play") { player.play(tracks, startAt: first, context: context) }
@@ -54,7 +57,18 @@ struct TrackTable: View {
         .onChange(of: tracks) { selection.removeAll() }
     }
 
-    /// Adding the chosen songs to a playlist on this Mac (chosen in a sheet), or taking them out of the
+    /// The speaker by the track that plays: lime, or dark on a light selection.
+private struct NowPlayingMark: View {
+    let playing: Bool
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        Image(systemName: playing ? "speaker.wave.2.fill" : "speaker.fill")
+            .foregroundStyle(prominence == .increased && Theme.selectionIsLight ? Theme.onAccent : Theme.accent)
+    }
+}
+
+/// Adding the chosen songs to a playlist on this Mac (chosen in a sheet), or taking them out of the
     /// local playlist this page shows.
     @ViewBuilder
     private func playlistActions(_ ids: Set<Int>) -> some View {

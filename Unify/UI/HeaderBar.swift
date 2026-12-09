@@ -38,7 +38,7 @@ struct HeaderSearchField: View {
         }
         .padding(.horizontal, 12)
         .frame(width: 360, height: headerControlHeight)
-        .background(.quaternary, in: Capsule())
+        .background(Theme.card, in: Capsule())
         .onChange(of: model.searchQuery) { _, query in
             if !query.trimmed.isEmpty { model.open(.search) }
         }

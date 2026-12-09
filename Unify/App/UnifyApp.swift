@@ -5,12 +5,18 @@ struct UnifyApp: App {
     @State private var model = AppModel()
     private let player = Player.shared
 
+    init() {
+        // Unify is always dark, menus, alerts and open panels included.
+        NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+    }
+
     var body: some Scene {
         WindowGroup("Unify") {
             ContentView()
                 .environment(model)
                 .environment(player)
                 .frame(minWidth: 900, minHeight: 560)
+                .unifyTheme()
                 .task { await model.start() }
         }
         // One header for every page: the window buttons, the search field and the account button.
@@ -20,6 +26,7 @@ struct UnifyApp: App {
             if let kind {
                 BrowserWindow(kind: kind)
                     .environment(model)
+                    .unifyTheme()
             }
         }
         .defaultSize(width: 560, height: 720)

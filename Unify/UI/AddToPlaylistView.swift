@@ -64,7 +64,7 @@ struct AddToPlaylistView: View {
     private var newPlaylistRow: some View {
         if naming {
             HStack(spacing: 12) {
-                SymbolTile(symbol: "plus", colors: [.accentColor, .accentColor.opacity(0.7)], size: Self.artworkSize)
+                SymbolTile(symbol: "plus", colors: [Theme.accent, Theme.accentDeep], size: Self.artworkSize, glyph: Theme.onAccent)
                 TextField("Playlist Name", text: $newName)
                     .textFieldStyle(.roundedBorder)
                     .focused($nameFocused)
@@ -79,7 +79,7 @@ struct AddToPlaylistView: View {
                 nameFocused = true
             } label: {
                 HStack(spacing: 12) {
-                    SymbolTile(symbol: "plus", colors: [.accentColor, .accentColor.opacity(0.7)], size: Self.artworkSize)
+                    SymbolTile(symbol: "plus", colors: [Theme.accent, Theme.accentDeep], size: Self.artworkSize, glyph: Theme.onAccent)
                     Text("New Playlist…")
                     Spacer(minLength: 0)
                 }

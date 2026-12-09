@@ -54,9 +54,10 @@ struct HomeView: View {
             }
             Spacer()
             Button("Account Settings") { model.open(.accounts) }
+                .buttonStyle(AccentButtonStyle())
         }
         .padding(16)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
     }
 
     // MARK: Jump back in
@@ -201,7 +202,7 @@ private struct ShortcutTile: View {
                 Text(title).font(.headline).lineLimit(2)
                 Spacer(minLength: 44)
             }
-            .background(hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.quaternary.opacity(0.5)))
+            .background(hovering ? Theme.cardHover : Theme.card)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
@@ -250,14 +251,25 @@ private struct PlayCircle: View {
         Button(action: action) {
             Image(systemName: "play.fill")
                 .font(.system(size: size * 0.4))
-                .foregroundStyle(.white)
-                .frame(width: size, height: size)
-                .background(Color.accentColor, in: Circle())
-                .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayCircleStyle(size: size))
         .help("Play \(title)")
         .accessibilityLabel("Play \(title)")
+    }
+}
+
+/// A dark symbol in a lime circle, deeper lime and a little smaller while pressed.
+private struct PlayCircleStyle: ButtonStyle {
+    let size: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Theme.onAccent)
+            .frame(width: size, height: size)
+            .background(configuration.isPressed ? Theme.accentDeep : Theme.accent, in: Circle())
+            .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
 

@@ -43,7 +43,7 @@ struct SettingsGroup<Content: View>: View {
                     }
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 10).fill(.quinary))
+            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
             if let footer {
                 Text(footer)

@@ -72,7 +72,7 @@ struct NowPlayingView: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 30, height: 30)
-                    .background(.thinMaterial, in: Circle())
+                    .background(Theme.text.opacity(0.12), in: Circle())
             }
             .buttonStyle(.plain)
             // While the video fills the screen, Escape leaves that instead.
@@ -216,14 +216,14 @@ private struct NowPlayingBackground: View {
 
     var body: some View {
         ZStack {
-            Rectangle().fill(.background)
+            Rectangle().fill(Theme.background)
             // The cover fills the window without setting its size.
             Color.clear
                 .overlay { ArtworkImage(url: url) { Color.clear } }
                 .clipped()
                 .blur(radius: 80)
                 .opacity(0.55)
-            Rectangle().fill(.regularMaterial)
+            Rectangle().fill(Theme.background.opacity(0.72))
         }
         .ignoresSafeArea()
     }
@@ -283,7 +283,7 @@ private struct UpNextList: View {
         }
         .padding(16)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .background(Theme.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
         // Rows are known by their place: a new queue must not keep the old selection.
         .onChange(of: player.queue) { selected = nil }
     }
@@ -299,10 +299,10 @@ private struct RepeatButton: View {
         Button { player.cycleRepeat() } label: {
             Image(systemName: mode == .one ? "repeat.1" : "repeat")
                 .font(.system(size: 14, weight: .semibold))
-                // White while repeating, grey when off.
-                .foregroundStyle(mode == .off ? Color.secondary : Color.white)
+                // Lime while repeating, grey when off.
+                .foregroundStyle(mode == .off ? Color.secondary : Theme.accent)
                 .frame(width: 30, height: 30)
-                .background(Circle().fill(mode == .off ? Color.primary.opacity(hovered ? 0.08 : 0) : Color.white.opacity(hovered ? 0.26 : 0.18)))
+                .background(Circle().fill(mode == .off ? Theme.text.opacity(hovered ? 0.08 : 0) : Theme.accent.opacity(hovered ? 0.24 : 0.16)))
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
@@ -349,7 +349,7 @@ private struct QueueRow: View {
                 .overlay {
                     if place == .current {
                         RoundedRectangle(cornerRadius: Artwork.cornerRadius(for: 44)).fill(.black.opacity(0.45))
-                        Image(systemName: "speaker.wave.2.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        Image(systemName: "speaker.wave.2.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
                     }
                 }
             VStack(alignment: .leading, spacing: 2) {
@@ -380,8 +380,8 @@ private struct QueueRow: View {
     }
 
     private var background: AnyShapeStyle {
-        if isSelected { return AnyShapeStyle(Color.accentColor.opacity(0.25)) }
-        if place == .current { return AnyShapeStyle(.quaternary.opacity(0.8)) }
-        return hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear)
+        if isSelected { return AnyShapeStyle(Theme.accent.opacity(0.2)) }
+        if place == .current { return AnyShapeStyle(Theme.cardHover) }
+        return hovering ? AnyShapeStyle(Theme.card) : AnyShapeStyle(.clear)
     }
 }
