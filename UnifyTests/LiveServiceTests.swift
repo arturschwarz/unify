@@ -82,6 +82,148 @@ final class LiveServiceTests: XCTestCase {
         XCTFail("No SoundCloud track among the results could be opened.")
     }
 
+    /// The Home page as anyone gets it, and an album of the new releases opened as a playlist.
+    func testYouTubeMusicHomeAndNewReleases() async throws {
+        let home = try await YouTubeMusic.shared.homeShelves()
+        XCTAssertFalse(home.isEmpty, "the anonymous Home page has rows")
+        print("live: home", home.map { "\($0.title) (\($0.items.count))" })
+        let releases = try await YouTubeMusic.shared.newReleaseShelves()
+        print("live: new releases", releases.map { "\($0.title) (\($0.items.count))" })
+        let album = try XCTUnwrap(releases.flatMap(\.items).first { $0.kind == .album }, "a new album is listed")
+        let tracks = try await YouTubeMusic.shared.playlist(String(album.id.dropFirst(YouTubeIDs.playlist.count)))
+        XCTAssertFalse(tracks.isEmpty)
+        XCTAssertGreaterThan(tracks.first?.durationMs ?? 0, 0)
+    }
+
+    /// With video by default the picture loads from the moment the track starts: a frame must be
+    /// there to show within moments, without waiting for the audio first.
+    func testMusicVideoIsReadyMomentsAfterTheTrackStarts() async throws {
+        let player = Player.shared
+        player.volume = 0
+        let video = MusicVideo()
+        // Two videos of different lengths: the wait must not grow with the file.
+        for (id, name) in [("dQw4w9WgXcQ", "Never Gonna Give You Up"), ("fJ9rUzIMcZQ", "Bohemian Rhapsody")] {
+            let track = Music(id: "ytm:track:\(id)", title: name, subtitle: "", kind: .track)
+            let start = Date()
+            player.play([track], startAt: 0)
+            XCTAssertEqual(player.videoID, id, "known before the audio is")
+            video.follow(player.videoID, audio: player.engine) { true }
+            while !video.ready, !video.failed, Date().timeIntervalSince(start) < 15 { try await Task.sleep(nanoseconds: 20_000_000) }
+            let wait = Date().timeIntervalSince(start)
+            print("live: video of \(name) ready \(String(format: "%.2f", wait)) s after play")
+            XCTAssertTrue(video.ready)
+            XCTAssertLessThan(wait, 2.5)
+            try await waitForPlayback(player, track: track)
+            try await assertPicture(video, player, label: "preloaded \(name)")
+        }
+        video.follow(nil, audio: player.engine) { true }
+        player.togglePlayPause()
+    }
+
+    /// The music video beside the audio, as the large player shows it: the picture is decoded (not
+    /// only loaded), stays with the audio after a seek and a pause, and follows into the next track,
+    /// while the audio's decoded signal stays audible.
+    func testMusicVideoFollowsTheAudioAfterASeekAndAcrossTransition() async throws {
+        // Official music videos, and a "song" whose picture is only its cover.
+        let first = Music(id: "ytm:track:dQw4w9WgXcQ", title: "Never Gonna Give You Up", subtitle: "Rick Astley", kind: .track)
+        let second = Music(id: "ytm:track:djV11Xbc914", title: "Take On Me", subtitle: "a-ha", kind: .track)
+        let artTrack = try await YouTubeMusic.shared.searchSongs("Rick Astley Never Gonna Give You Up").first
+        let song = try XCTUnwrap(artTrack)
+        let songHasVideo = try await YouTubeMusic.shared.hasMusicVideo(String(song.id.dropFirst(YouTubeIDs.track.count)))
+        XCTAssertFalse(songHasVideo, "a song shows its cover")
+
+        let player = Player.shared
+        player.volume = 0
+        player.play([first, second], startAt: 0)
+        try await waitForPlayback(player, track: first)
+        let video = MusicVideo()
+        var following = Task { await video.show(player.videoID, following: player.engine) }
+        defer { following.cancel() }
+
+        try await assertPicture(video, player, label: "at the start")
+        XCTAssertTrue(player.hasMusicVideo, "known from the track's loading, for the large player's button")
+        XCTAssertGreaterThan(video.aspect, 1.2, "a widescreen picture")
+
+        player.seek(to: (player.duration * 0.6).rounded())
+        try await assertPicture(video, player, label: "after a seek")
+        try await assertSound(player, label: "video: after a seek")
+
+        player.togglePlayPause()
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertEqual(video.engine.rate, 0, "the picture pauses with the audio")
+        XCTAssertEqual(video.engine.currentTime().seconds, player.engine.currentTime().seconds, accuracy: 0.3)
+        player.togglePlayPause()
+        try await assertPicture(video, player, label: "after a pause")
+
+        player.seek(to: player.duration - 4)
+        try await waitForPlayback(player, track: second, timeout: 20)
+        // The large player restarts this when the video playing changes.
+        following.cancel()
+        following = Task { await video.show(player.videoID, following: player.engine) }
+        try await assertPicture(video, player, label: "in the next track")
+        try await assertSound(player, label: "video: after the transition")
+
+        following.cancel()
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertNil(video.engine.currentItem, "stopping the picture stops reading it")
+        try await assertSound(player, label: "video: after the large player closed")
+        player.togglePlayPause()
+    }
+
+    /// Waits for the picture to be in step with the audio, then decodes frames over two seconds and
+    /// checks that they hold an image that moves.
+    private func assertPicture(_ video: MusicVideo, _ player: Player, label: String) async throws {
+        func drift() -> Double { video.engine.currentTime().seconds - player.engine.currentTime().seconds }
+        let deadline = Date().addingTimeInterval(25)
+        // In step: not just once while seeking past each other, but over a second.
+        var steady = 0
+        while Date() < deadline, steady < 5 {
+            let inStep = video.ready && video.engine.rate != 0 && player.engine.timeControlStatus == .playing && abs(drift()) < 0.15
+            steady = inStep ? steady + 1 : 0
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        XCTAssertEqual(steady, 5, "\(label): the picture caught up with the audio (drift \(drift()))")
+        let item = try XCTUnwrap(video.engine.currentItem, "\(label): a picture is loaded")
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        item.add(output)
+        defer { item.remove(output) }
+        var frames = [[UInt8]]()
+        var drifts = [Double]()
+        for _ in 0..<10 {
+            try await Task.sleep(nanoseconds: 200_000_000)
+            drifts.append(drift())
+            if let buffer = output.copyPixelBuffer(forItemTime: output.itemTime(forHostTime: CACurrentMediaTime()), itemTimeForDisplay: nil) {
+                frames.append(luma(buffer))
+            }
+        }
+        let contrast = frames.map { frame -> Double in
+            let mean = frame.reduce(0.0) { $0 + Double($1) } / Double(frame.count)
+            return (frame.reduce(0.0) { $0 + (Double($1) - mean) * (Double($1) - mean) } / Double(frame.count)).squareRoot()
+        }.max() ?? 0
+        let moving = zip(frames, frames.dropFirst()).contains { $0 != $1 }
+        let worst = drifts.map(abs).max() ?? .infinity
+        print("live: video \(label): frames=\(frames.count) contrast=\(contrast) worst drift=\(worst) size=\(item.presentationSize)")
+        XCTAssertGreaterThanOrEqual(frames.count, 5, "\(label): frames are decoded")
+        XCTAssertGreaterThan(contrast, 10, "\(label): the frames are not blank")
+        XCTAssertTrue(moving, "\(label): the picture moves")
+        XCTAssertLessThan(worst, 0.2, "\(label): the picture stays with the audio")
+    }
+
+    /// A coarse grid of brightness values of a BGRA frame.
+    private func luma(_ buffer: CVPixelBuffer) -> [UInt8] {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        let row = CVPixelBufferGetBytesPerRow(buffer)
+        return (0..<32).flatMap { y in
+            (0..<32).map { x in
+                let pixel = base + (y * height / 32) * row + (x * width / 32) * 4
+                return UInt8((Int(pixel[0]) + Int(pixel[1]) + Int(pixel[2])) / 3)
+            }
+        }
+    }
+
     /// Downloads the init section and the media segment covering [seconds], and decodes them.
     private func hlsSegmentRMS(_ playlist: URL, at seconds: Double) async throws -> Double {
         let (data, _) = try await HTTP.data(URLRequest(url: playlist), "HLS playlist")

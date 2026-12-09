@@ -49,6 +49,47 @@ enum FragmentedMP4 {
         return Data(patched)
     }
 
+    // MARK: Segments
+
+    /// A run of the file that plays on its own: a `moof` with its samples.
+    struct Segment: Equatable {
+        let offset: Int64
+        let length: Int64
+        let duration: Double
+    }
+
+    struct SegmentIndex: Equatable {
+        /// The bytes from the start of the file that describe the track (`ftyp` and `moov`).
+        let initLength: Int64
+        let segments: [Segment]
+    }
+
+    /// What the `sidx` box lists, or nil when [head] does not hold a whole `moov` and `sidx`.
+    static func segmentIndex(head: Data) -> SegmentIndex? {
+        let bytes = [UInt8](head)
+        let top = boxes(bytes, 0..<bytes.count)
+        guard let moov = top.first(where: { $0.type == "moov" }), let sidx = top.first(where: { $0.type == "sidx" }),
+              sidx.body.count >= 4 else { return nil }
+        // Version and flags, the track's id, the timescale, then two times 32 bits wide (version 0) or 64.
+        let width = bytes[sidx.body.lowerBound] == 0 ? 4 : 8
+        let fields = sidx.body.lowerBound + 12
+        guard let timescale = integer(bytes, sidx.body.lowerBound + 8, size: 4), timescale > 0,
+              let first = integer(bytes, fields + width, size: width),
+              let count = integer(bytes, fields + 2 * width + 2, size: 2), count > 0 else { return nil }
+        var offset = Int64(sidx.body.upperBound) + Int64(first)
+        var entry = fields + 2 * width + 4
+        var segments = [Segment]()
+        for _ in 0..<count {
+            // The top bit marks a reference to another index, which these files do not have.
+            guard let size = integer(bytes, entry, size: 4), size & 0x8000_0000 == 0,
+                  let duration = integer(bytes, entry + 4, size: 4), entry + 12 <= sidx.body.upperBound else { return nil }
+            segments.append(Segment(offset: offset, length: Int64(size), duration: Double(duration) / Double(timescale)))
+            offset += Int64(size)
+            entry += 12
+        }
+        return SegmentIndex(initLength: Int64(moov.body.upperBound), segments: segments)
+    }
+
     // MARK: Boxes
 
     private struct Box {

@@ -3,12 +3,50 @@ import SwiftUI
 import Observation
 
 enum SidebarItem: Hashable {
+    case home
     case search
-    /// Opened from the toolbar's account button; not listed in the sidebar.
+    /// Opened from the header's account button; not listed in the sidebar.
+    case settings
+    /// Account Settings, opened from Settings.
     case accounts
     case spotifyLiked
     case soundCloudLikes
     case playlist(Music)
+    /// The songs heard by an artist, from the listening history.
+    case artist(String)
+
+    /// A playlist's page is the same page when its name or song count changes: the sidebar keeps it
+    /// highlighted and the page keeps its place.
+    static func == (lhs: SidebarItem, rhs: SidebarItem) -> Bool { lhs.identity == rhs.identity }
+    func hash(into hasher: inout Hasher) { hasher.combine(identity) }
+
+    private var identity: String {
+        switch self {
+        case .home: "home"
+        case .search: "search"
+        case .settings: "settings"
+        case .accounts: "accounts"
+        case .spotifyLiked: "liked.spotify"
+        case .soundCloudLikes: "liked.soundcloud"
+        case .playlist(let playlist): "playlist.\(playlist.id)"
+        case .artist(let name): "artist.\(name)"
+        }
+    }
+
+    /// Whether the page is a list of tracks that can be played as a whole.
+    var isCollection: Bool {
+        switch self {
+        case .spotifyLiked, .soundCloudLikes, .playlist, .artist: true
+        case .home, .search, .settings, .accounts: false
+        }
+    }
+}
+
+/// Something to tell the user once.
+struct Notice: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
 }
 
 /// The accounts, the libraries they open and what each page shows.
@@ -22,14 +60,37 @@ final class AppModel {
         case failed(String)
     }
 
-    var selection: SidebarItem? = .search
+    var selection: SidebarItem? = .home
     /// Whether the large player covers the window.
     private(set) var nowPlayingShown = false
+    /// Whether the large player has finished sliding up. What it would only add on the way waits,
+    /// since SwiftUI draws a view added then where the slide ends.
+    private(set) var nowPlayingSettled = false
+    /// Whether any of the large player is in the window, its slide away included.
+    private(set) var nowPlayingOnScreen = false
+    /// The music video beside the audio, kept here so it can load before the large player opens.
+    let video = MusicVideo()
 
     func setNowPlaying(_ shown: Bool) {
-        withAnimation(.smooth(duration: 0.3)) { nowPlayingShown = shown }
+        // With a video known, its frame is there from the first and slides up with the player. Kept
+        // while the player slides away, so nothing on it changes on the way down.
+        if shown && !nowPlayingShown { nowPlayingSettled = video.ready || Player.shared.hasMusicVideo }
+        if shown { nowPlayingOnScreen = true }
+        withAnimation(.smooth(duration: 0.3), completionCriteria: .removed) {
+            nowPlayingShown = shown
+        } completion: { [weak self] in
+            guard let self else { return }
+            if nowPlayingShown { nowPlayingSettled = true } else { nowPlayingOnScreen = false }
+        }
     }
-    /// The text of the sidebar's search field, kept while other pages are shown.
+
+    /// Shows [item], leaving the large player if it is open.
+    func open(_ item: SidebarItem) {
+        if nowPlayingShown { setNowPlaying(false) }
+        selection = item
+    }
+
+    /// The text of the header's search field, kept while other pages are shown.
     var searchQuery = ""
     /// Counts Return presses in the search field, each of which searches at once.
     var searchSubmissions = 0
@@ -50,15 +111,38 @@ final class AppModel {
 
     var spotifySignIn: SpotifySignIn = .idle
     @ObservationIgnored private var codeContinuation: CheckedContinuation<String, Error>?
-    @ObservationIgnored private var trackCache: [String: [Music]] = [:]
+    @ObservationIgnored private var trackCache: [String: TrackList] = [:]
+    /// Lists being read, so a page and a double-click on its sidebar row share one request.
+    @ObservationIgnored private var trackLoads: [String: Task<TrackList, Error>] = [:]
+
+    let history: ListeningHistory
+    let local: LocalPlaylists
+    let home = HomeFeed()
+    private(set) var sortOrders = UserDefaults.standard.dictionary(forKey: Preferences.sortOrders) as? [String: String] ?? [:]
+    /// The collection a double-click is reading before it plays.
+    private(set) var startingPlayback: SidebarItem?
+    @ObservationIgnored private var playRequest = 0
+    /// Whether the file chooser for CSV playlists is open.
+    var importingPlaylist = false
+    /// An imported playlist whose removal is being confirmed.
+    var playlistToRemove: Music?
+    var notice: Notice?
+
+    init(history: ListeningHistory? = nil, local: LocalPlaylists? = nil) {
+        self.history = history ?? ListeningHistory(file: AppFiles.url("listening-history.json"))
+        self.local = local ?? LocalPlaylists(file: AppFiles.url("playlists.json"))
+    }
 
     func start() async {
+        Player.shared.onListened = { [history] track, context in history.record(track, context: context) }
         spotifyUser = await SpotifySession.shared.username
         youtubeAccount = await YouTubeAccount.shared.info
         soundCloudAccount = await SoundCloud.shared.info
-        if spotifyUser == nil && youtubeAccount == nil && soundCloudAccount == nil { selection = .accounts }
+        Task { await home.refresh() }
         await refreshLibraries()
     }
+
+    var hasAccount: Bool { spotifyUser != nil || youtubeAccount != nil || soundCloudAccount != nil }
 
     func refreshLibraries() async {
         loadingLibraries = true
@@ -110,7 +194,8 @@ final class AppModel {
 
     /// The picture of [playlist], or the cover built from its tracks; empty while neither is known.
     func cover(for playlist: Music) -> [URL] {
-        playlist.imageURL.map { [$0] } ?? playlistCovers[playlist.id] ?? []
+        if let imported = local.playlist(playlist.id) { return playlistCover(from: imported.tracks) }
+        return playlist.imageURL.map { [$0] } ?? playlistCovers[playlist.id] ?? []
     }
 
     /// Builds covers for the Spotify playlists without a picture from their first tracks, four
@@ -155,45 +240,172 @@ final class AppModel {
 
     // MARK: Pages
 
-    func cachedTracks(for item: SidebarItem) -> [Music]? { cacheKey(item).flatMap { trackCache[$0] } }
+    /// The list of [item] if it needs no request: already read, or kept on this Mac.
+    func cachedList(for item: SidebarItem) -> TrackList? {
+        if case .artist(let name) = item { return TrackList(tracks: history.tracks(by: name)) }
+        if case .playlist(let playlist) = item, playlist.source == .local {
+            return TrackList(tracks: local.playlist(playlist.id)?.tracks ?? [])
+        }
+        return cacheKey(item).flatMap { trackCache[$0] }
+    }
 
-    func tracks(for item: SidebarItem, reload: Bool = false) async throws -> [Music] {
-        guard let key = cacheKey(item) else { return [] }
-        if !reload, let known = trackCache[key] { return known }
-        let tracks: [Music]
+    func trackList(for item: SidebarItem, reload: Bool = false) async throws -> TrackList {
+        if !reload, let known = cachedList(for: item) { return known }
+        guard let key = cacheKey(item) else { return TrackList() }
+        if !reload, let running = trackLoads[key] { return try await running.value }
+        let load = Task { try await fetchList(item) }
+        trackLoads[key] = load
+        defer { if trackLoads[key] == load { trackLoads[key] = nil } }
+        let list = try await load.value
+        // A sign-out meanwhile dropped the request: its answer is not kept.
+        if trackLoads[key] == load {
+            trackCache[key] = list
+            if case .playlist(let playlist) = item { rememberCover(playlist, tracks: list.tracks) }
+        }
+        return list
+    }
+
+    private func fetchList(_ item: SidebarItem) async throws -> TrackList {
         switch item {
         case .spotifyLiked:
-            tracks = try await SpotifyCatalog.shared.likedSongs()
+            return try await SpotifyCatalog.shared.likedSongs()
         case .soundCloudLikes:
-            tracks = try await SoundCloud.shared.likes()
+            return try await SoundCloud.shared.likes()
         case .playlist(let playlist):
             if playlist.id.hasPrefix("spotify:") {
-                tracks = try await SpotifyCatalog.shared.playlistTracks(playlist.id)
-            } else if playlist.id.hasPrefix(YouTubeIDs.playlist) {
+                return try await SpotifyCatalog.shared.playlistTracks(playlist.id)
+            }
+            if playlist.id.hasPrefix(YouTubeIDs.playlist) {
                 let id = String(playlist.id.dropFirst(YouTubeIDs.playlist.count))
-                tracks = await YouTubeAccount.shared.signedIn
+                let tracks = await YouTubeAccount.shared.signedIn
                     ? try await YouTubeAccount.shared.playlist(id)
                     : try await YouTubeMusic.shared.playlist(id)
-            } else if playlist.id.hasPrefix(SoundCloudIDs.playlist), let id = Int64(playlist.id.dropFirst(SoundCloudIDs.playlist.count)) {
-                tracks = try await SoundCloud.shared.playlist(id)
-            } else {
-                tracks = []
+                // Liked Music lists the latest like first; other playlists add at the end.
+                return TrackList(tracks: tracks, newestFirst: id == "LM")
             }
-        case .search, .accounts:
-            tracks = []
+            if playlist.id.hasPrefix(SoundCloudIDs.playlist), let id = Int64(playlist.id.dropFirst(SoundCloudIDs.playlist.count)) {
+                return TrackList(tracks: try await SoundCloud.shared.playlist(id))
+            }
+            return TrackList()
+        case .home, .search, .settings, .accounts, .artist:
+            return TrackList()
         }
-        trackCache[key] = tracks
-        if case .playlist(let playlist) = item { rememberCover(playlist, tracks: tracks) }
-        return tracks
     }
 
     private func cacheKey(_ item: SidebarItem) -> String? {
         switch item {
-        case .spotifyLiked: "spotify:liked"
+        case .spotifyLiked: SpotifyCollectionIDs.liked
         case .soundCloudLikes: SoundCloudIDs.likes
         case .playlist(let playlist): playlist.id
-        case .search, .accounts: nil
+        case .home, .search, .settings, .accounts, .artist: nil
         }
+    }
+
+    // MARK: Order and playing
+
+    func order(for item: SidebarItem) -> TrackOrder {
+        cacheKey(item).flatMap { sortOrders[$0] }.flatMap(TrackOrder.init(rawValue:)) ?? .original
+    }
+
+    func setOrder(_ order: TrackOrder, for item: SidebarItem) {
+        guard let key = cacheKey(item) else { return }
+        sortOrders[key] = order == .original ? nil : order.rawValue
+        UserDefaults.standard.set(sortOrders, forKey: Preferences.sortOrders)
+    }
+
+    /// What the listening history notes a song as played from.
+    func context(for item: SidebarItem) -> Music? {
+        switch item {
+        case .spotifyLiked: Music(id: SpotifyCollectionIDs.liked, title: "Liked Songs", subtitle: "Spotify", kind: .playlist)
+        case .soundCloudLikes: Music(id: SoundCloudIDs.likes, title: "Likes", subtitle: "SoundCloud", kind: .playlist)
+        case .playlist(let playlist): playlist
+        case .home, .search, .settings, .accounts, .artist: nil
+        }
+    }
+
+    /// The page of a playlist, album or artist.
+    func page(for music: Music) -> SidebarItem {
+        if music.id == SpotifyCollectionIDs.liked { return .spotifyLiked }
+        if music.id == SoundCloudIDs.likes { return .soundCloudLikes }
+        if music.kind == .artist { return .artist(music.title) }
+        // The library's own row, so the sidebar highlights it.
+        let library = spotifyPlaylists + youtubePlaylists + soundCloudPlaylists + local.all.map(\.music)
+        return .playlist(library.first { $0.id == music.id } ?? music)
+    }
+
+    /// Whether [playlist] can still be opened: not removed, and its account still signed in.
+    func canOpen(_ playlist: Music) -> Bool {
+        if playlist.id == SoundCloudIDs.likes { return soundCloudAccount != nil }
+        return switch playlist.source {
+        case .local: local.playlist(playlist.id) != nil
+        case .spotify: spotifyUser != nil
+        case .youtubeMusic, .soundCloud: true
+        }
+    }
+
+    /// Plays a whole collection in its chosen order, reading it first if needed.
+    func play(_ item: SidebarItem, shuffled: Bool = false) {
+        guard item.isCollection else { return }
+        playRequest += 1
+        let request = playRequest
+        startingPlayback = item
+        Task {
+            defer { if request == playRequest { startingPlayback = nil } }
+            do {
+                var tracks = try await trackList(for: item).ordered(order(for: item))
+                guard request == playRequest else { return }
+                if shuffled { tracks.shuffle() }
+                guard !tracks.isEmpty else {
+                    notice = Notice(title: "Nothing to Play", message: "This list has no songs.")
+                    return
+                }
+                Player.shared.play(tracks, startAt: 0, context: context(for: item))
+            } catch {
+                guard request == playRequest else { return }
+                notice = Notice(title: "Couldn’t Play", message: error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: Imported playlists
+
+    /// Adds the playlists of CSV files exported by the Android app, and opens the first.
+    func importPlaylists(from files: [URL]) {
+        var added = [LocalPlaylist]()
+        var skipped = 0
+        var problems = [String]()
+        for file in files {
+            let scoped = file.startAccessingSecurityScopedResource()
+            defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+            do {
+                let found = try PlaylistCSV.read(Data(contentsOf: file), fallbackName: file.deletingPathExtension().lastPathComponent)
+                added.append(local.add(name: found.name, tracks: found.tracks))
+                skipped += found.skipped
+            } catch {
+                problems.append("\(file.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        if let first = added.first { open(.playlist(first.music)) }
+        if skipped > 0 {
+            problems.append("\(formatSongCount(skipped)) left out: files on the phone and add-on tracks cannot play on the Mac.")
+        }
+        if !problems.isEmpty {
+            notice = Notice(title: added.isEmpty ? "Import Failed" : "Imported With Exceptions", message: problems.joined(separator: "\n"))
+        }
+    }
+
+    /// Removes the rows [rows] of a local playlist's page, which lists [shown] in the chosen order.
+    func removeRows(_ rows: Set<Int>, of shown: [Music], from id: String) {
+        guard let playlist = local.playlist(id) else { return }
+        // The page lists the playlist as it is or backwards (it has no dates), so rows map to places.
+        let backwards = order(for: .playlist(playlist.music)) != .original
+        let places = Set(rows.map { backwards ? shown.count - 1 - $0 : $0 })
+        local.remove(at: places, from: id)
+    }
+
+    func removeLocalPlaylist(_ id: String) {
+        local.remove(id)
+        if case .playlist(let item) = selection, item.id == id { selection = .home }
     }
 
     /// Searches the chosen services at once; a service that fails leaves the others' results.
@@ -295,14 +507,16 @@ final class AppModel {
         UserDefaults.standard.removeObject(forKey: Self.profileKey)
         spotifyPlaylists = []
         clearCache(prefix: "spotify:")
-        if case .playlist(let item) = selection, item.source == .spotify { selection = .search }
-        if selection == .spotifyLiked { selection = .search }
+        if case .playlist(let item) = selection, item.source == .spotify { selection = .home }
+        if selection == .spotifyLiked { selection = .home }
     }
 
     // MARK: YouTube Music
 
     func connectYouTube(cookie: String, visitorData: String?, dataSyncID: String?) async throws {
         youtubeAccount = try await YouTubeAccount.shared.connect(cookie: cookie, visitorData: visitorData, dataSyncID: dataSyncID)
+        // The suggestions become the account's own.
+        Task { await home.refresh(force: true) }
         await refreshYouTube()
     }
 
@@ -311,7 +525,8 @@ final class AppModel {
         youtubeAccount = nil
         youtubePlaylists = []
         clearCache(prefix: YouTubeIDs.prefix)
-        if case .playlist(let item) = selection, item.source == .youtubeMusic { selection = .search }
+        if case .playlist(let item) = selection, item.source == .youtubeMusic { selection = .home }
+        Task { await home.refresh(force: true) }
     }
 
     // MARK: SoundCloud
@@ -327,12 +542,13 @@ final class AppModel {
         soundCloudAccount = nil
         soundCloudPlaylists = []
         clearCache(prefix: SoundCloudIDs.prefix)
-        if case .playlist(let item) = selection, item.source == .soundCloud { selection = .search }
-        if selection == .soundCloudLikes { selection = .search }
+        if case .playlist(let item) = selection, item.source == .soundCloud { selection = .home }
+        if selection == .soundCloudLikes { selection = .home }
     }
 
     private func clearCache(prefix: String) {
         trackCache = trackCache.filter { !$0.key.hasPrefix(prefix) }
+        trackLoads = trackLoads.filter { !$0.key.hasPrefix(prefix) }
     }
 }
 

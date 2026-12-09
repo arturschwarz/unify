@@ -7,18 +7,21 @@ enum MusicKind: String, Codable, Hashable {
 /// Where an item comes from. Spotify items are metadata only: their audio is the YouTube Music match.
 enum MusicSource: String {
     case spotify, youtubeMusic, soundCloud
+    /// A playlist kept on this Mac (an imported one); its tracks keep their own services.
+    case local
 
     var label: String {
         switch self {
         case .spotify: "Spotify"
         case .youtubeMusic: "YouTube Music"
         case .soundCloud: "SoundCloud"
+        case .local: "On This Mac"
         }
     }
 }
 
 /// One track, playlist, album or artist, whatever its service. The id carries the service:
-/// `spotify:track:…`, `ytm:track:…`, `ytm:playlist:…`, `sc:track:…`, `sc:playlist:…`.
+/// `spotify:track:…`, `ytm:track:…`, `ytm:playlist:…`, `sc:track:…`, `sc:playlist:…`, `local:playlist:…`.
 struct Music: Identifiable, Hashable, Codable {
     var id: String
     var title: String
@@ -31,6 +34,7 @@ struct Music: Identifiable, Hashable, Codable {
     var owner: String?
 
     var source: MusicSource {
+        if id.hasPrefix(LocalIDs.prefix) { return .local }
         if id.hasPrefix(SoundCloudIDs.prefix) { return .soundCloud }
         if id.hasPrefix(YouTubeIDs.prefix) { return .youtubeMusic }
         return .spotify
@@ -43,6 +47,16 @@ enum YouTubeIDs {
     static let prefix = "ytm:"
     static let track = "ytm:track:"
     static let playlist = "ytm:playlist:"
+    static let artist = "ytm:artist:"
+}
+
+enum LocalIDs {
+    static let prefix = "local:"
+    static let playlist = "local:playlist:"
+}
+
+enum SpotifyCollectionIDs {
+    static let liked = "spotify:liked"
 }
 
 enum SoundCloudIDs {

@@ -69,7 +69,7 @@ actor SoundCloud {
     // MARK: Catalogue
 
     func searchTracks(_ query: String, limit: Int = 30) async throws -> [Music] {
-        try await page(api("search/tracks", [("q", query), ("limit", "\(limit)")])).items
+        try await page(api("search/tracks", [("q", query), ("limit", "\(limit)")])).items.map(\.music)
     }
 
     /// A playlist or album with every track, in order. Only the first rows come in full; the rest are
@@ -123,10 +123,12 @@ actor SoundCloud {
         ], account: Self.vaultAccount)
     }
 
-    /// The signed-in account's liked tracks, newest first.
-    func likes(limit: Int = 2000) async throws -> [Music] {
+    /// The signed-in account's liked tracks, newest first, with when each was liked.
+    func likes(limit: Int = 2000) async throws -> TrackList {
         guard let account = info else { throw SoundCloudFailure(message: "Sign in to SoundCloud first.") }
-        return try await allPages(api("users/\(account.id)/track_likes", [("limit", "200")]), limit: limit).filter { $0.kind == .track }
+        let all = try await allPages(api("users/\(account.id)/track_likes", [("limit", "200")]), limit: limit)
+        let tracks = all.filter { $0.music.kind == .track }
+        return TrackList(tracks: tracks.map(\.music), addedAt: tracks.map(\.added), newestFirst: true)
     }
 
     /// Playlists and albums the account made or liked, as its library shows them.
@@ -134,16 +136,19 @@ actor SoundCloud {
         guard let account = info else { throw SoundCloudFailure(message: "Sign in to SoundCloud first.") }
         let library: [Music]
         do {
-            library = try await allPages(api("me/library/all", [("limit", "100")]), limit: 500)
+            library = try await allPages(api("me/library/all", [("limit", "100")]), limit: 500).map(\.music)
         } catch {
-            library = try await page(api("users/\(account.id)/playlists", [("limit", "100")])).items
+            library = try await page(api("users/\(account.id)/playlists", [("limit", "100")])).items.map(\.music)
         }
         var seen = Set<String>()
         return library.filter { $0.kind == .playlist && seen.insert($0.id).inserted }
     }
 
-    private func allPages(_ first: URL, limit: Int) async throws -> [Music] {
-        var items = [Music]()
+    /// An item of a list, with when it was put there (likes and reposts say).
+    private typealias Entry = (music: Music, added: Date?)
+
+    private func allPages(_ first: URL, limit: Int) async throws -> [Entry] {
+        var items = [Entry]()
         var current = try await page(first)
         var seen = Set<String>()
         while true {
@@ -205,15 +210,15 @@ actor SoundCloud {
         return query.isEmpty ? url : url.appendingQuery(query)
     }
 
-    private func page(_ url: URL) async throws -> (items: [Music], next: URL?) {
+    private func page(_ url: URL) async throws -> (items: [Entry], next: URL?) {
         let json = try await get(url.appendingQuery([("linked_partitioning", "1")]))
         var seen = Set<String>()
-        let items = json.objects("collection").compactMap { row -> Music? in
+        let items = json.objects("collection").compactMap { row -> Entry? in
             // Profile and library lists wrap each entity with what kind of post it is.
             let entity = row.object("track") ?? row.object("playlist") ?? row.object("system_playlist") ?? row
             if entity.string("kind") == "track" { remember(entity) }
-            return SoundCloudParsing.item(entity)
-        }.filter { seen.insert($0.id).inserted }
+            return SoundCloudParsing.item(entity).map { ($0, SoundCloudParsing.addedDate(row)) }
+        }.filter { seen.insert($0.music.id).inserted }
         let next = json.string("next_href").flatMap { $0.hasPrefix("https://") ? URL(string: $0) : nil }
         return (items, next)
     }
@@ -354,6 +359,13 @@ enum SoundCloudParsing {
             // Opus in HLS is not something AVFoundation plays.
             .filter { !(proto($0) == "hls" && mime($0).contains("opus")) }
             .enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+    }
+
+    /// When a list row put its entity there. A row that is the entity itself carries the upload's
+    /// date, which is not that.
+    static func addedDate(_ row: JSONObject) -> Date? {
+        guard row["track"] != nil || row["playlist"] != nil, let text = row.string("created_at") else { return nil }
+        return ISO8601DateFormatter().date(from: text)
     }
 
     static func item(_ json: JSONObject) -> Music? {

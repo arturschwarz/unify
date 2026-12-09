@@ -19,6 +19,12 @@ final class YouTubeSoundCloudTests: XCTestCase {
         return ["musicResponsiveListItemRenderer": renderer]
     }
 
+    func testYouTubesBotCheckIsRecognised() {
+        XCTAssertTrue(YouTubeFailure.isBotCheck(reason: "Sign in to confirm you’re not a bot"))
+        XCTAssertFalse(YouTubeFailure.isBotCheck(reason: "Sign in to confirm your age"))
+        XCTAssertEqual(YouTubeFailure.refused.status, YouTubeFailure.botCheck)
+    }
+
     func testTrackRowReadsArtistAndDuration() throws {
         let answer: JSONObject = ["contents": [row(title: "Get Lucky", videoID: "abc123", columns: [["Song", " • ", "Daft Punk", " • ", "6:09"]])]]
         let tracks = YouTubeParsing.trackRows(answer)

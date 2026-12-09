@@ -51,13 +51,28 @@ enum HTTP {
     }
 }
 
-/// Credentials go to the host they were meant for: redirects are only followed to the same host.
+/// Credentials go where they were meant for: redirects are only followed to the same host, or from one
+/// of YouTube's media servers to another, which hand a stream on among themselves.
 final class NoRedirects: NSObject, URLSessionTaskDelegate {
     static let shared = NoRedirects()
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        let same = request.url?.host == task.originalRequest?.url?.host
-        completionHandler(same ? request : nil)
+        completionHandler(Self.redirected(task.originalRequest, to: request))
+    }
+
+    /// The request to follow a redirect with, or nil to stop at it.
+    static func redirected(_ original: URLRequest?, to proposed: URLRequest) -> URLRequest? {
+        guard let original, let from = original.url, let to = proposed.url else { return nil }
+        if from.host == to.host { return proposed }
+        guard isMediaServer(from), isMediaServer(to) else { return nil }
+        // The same request (range, identity and cookie) at the new address.
+        var request = original
+        request.url = to
+        return request
+    }
+
+    private static func isMediaServer(_ url: URL) -> Bool {
+        url.scheme == "https" && url.host?.hasSuffix(".googlevideo.com") == true
     }
 }
 

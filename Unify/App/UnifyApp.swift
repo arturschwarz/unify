@@ -13,6 +13,8 @@ struct UnifyApp: App {
                 .frame(minWidth: 900, minHeight: 560)
                 .task { await model.start() }
         }
+        // One header for every page: the window buttons, the search field and the account button.
+        .windowToolbarStyle(.unified(showsTitle: false))
         // Each login opens its own browser window inside Unify.
         WindowGroup(id: "login", for: WebSignIn.self) { $kind in
             if let kind {
@@ -24,6 +26,14 @@ struct UnifyApp: App {
         .windowResizability(.contentMinSize)
 
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { model.open(.settings) }
+                    .keyboardShortcut(",", modifiers: [.command])
+            }
+            CommandGroup(replacing: .importExport) {
+                Button("Import Playlist…") { model.importingPlaylist = true }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+            }
             CommandMenu("Playback") {
                 Button(player.isPlaying ? "Pause" : "Play") { player.togglePlayPause() }
                     .keyboardShortcut(.space, modifiers: [.command])

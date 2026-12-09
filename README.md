@@ -17,22 +17,48 @@ as the reference.
 | **SoundCloud** | soundcloud.com's own sign-in page in a web view (`oauth_token` + `oauth_refresh_token`) | Likes, library playlists | `api-v2` with the website's client id | HLS (AAC, then MP3) through AVPlayer |
 
 The app also has a queue, Now Playing, media keys and a playback menu (⌘Space, ⌘←, ⌘→, ⌘R to
-refresh the library).
+refresh the library), and:
 
-Not ported yet: playlist writes, likes, albums and artist pages, lyrics, downloads, the equalizer,
-Discord, Android Auto, add-ons, music videos and Google sign-in to Spotify.
+- **Header:** the window buttons, search and the account button stay on top of every page, the full
+  screen player included. The account button (or ⌘,) opens Settings, which leads to Account Settings.
+- **Home:** lists to jump back into, recently played, Spotify's mixes made for you, your top artists
+  and most played playlists, and YouTube Music's new releases and suggestions (personal when signed
+  in to Google). The rankings come from a listening history kept on this Mac only.
+- **Playlists:** double-click one in the sidebar to play it. Sort it by playlist order, recently
+  added or reverse order; the choice is remembered per list. "Recently added" uses the add dates of
+  Spotify and of SoundCloud likes. YouTube Music, SoundCloud playlists and imported ones give none,
+  so there it goes by where new songs are put.
+- **Import:** playlists exported from the Android app with "Export as CSV" (⌘⇧I). They are kept on
+  this Mac. The phone's own files and add-on tracks are left out. Right-click songs in any list
+  (search included) to add them to such a playlist or take them out; this changes the Mac's copy
+  only, not the account playlists or the phone.
+- **Music videos:** the full screen player (opened with the mini player's expand button) has a
+  button that switches to the video of a YouTube track that has one, including a Spotify track whose
+  YouTube Music match is a video. With "Show video by default for YouTube Music" on in Settings,
+  those tracks open on the video, which is loaded from the moment they start (and uses that much
+  more data). A second, muted player follows the audio, so a picture that fails only brings the
+  cover back. It reads the file as a playlist of the byte ranges in its segment index: given the
+  file itself, AVPlayer reads through all of it before showing a frame.
+
+Not ported yet: playlist writes, likes, album and artist pages, lyrics, downloads, the equalizer,
+Discord, Android Auto, add-ons and playlist export.
 
 ## Layout
 
 ```
-Unify/Core        Protobuf reader/writer, JSON helpers, HTTP, keychain, the Music model
+Unify/Core        Protobuf reader/writer, JSON helpers, HTTP, keychain, the Music model, sorting,
+                 CSV import, local playlists, listening history
 Unify/Spotify     ClientToken, Hashcash, Login5, spclient requests and decoders
-Unify/YouTube     InnerTube clients, catalogue, stream resolution, decipher (JavaScriptCore), account, TrackMatcher
+Unify/YouTube     InnerTube clients, catalogue, Home and new releases, stream resolution, decipher
+                 (JavaScriptCore), yt-dlp's solver (Solver/), BotGuard proof-of-origin tokens (web
+                 view), account, TrackMatcher
 Unify/SoundCloud  api-v2 client, session renewal, parsers
-Unify/Playback    AVPlayer queue, the YouTube resource loader, the audio-tap signal meter
+Unify/Playback    AVPlayer queue, the YouTube resource loader, the music video follower, the audio-tap
+                 signal meter
 Unify/UI          SwiftUI views and the web sign-in sheet
 UnifyTests        Unit tests with doubles, and opt-in live tests
-scripts          make-app-icon.swift: regenerates the app icon from the Android app's launcher icon
+scripts          make-app-icon.swift: regenerates the app icon from the Android app's launcher icon;
+                 potoken-check: the token web page against a stand-in for BotGuard
 ```
 
 | Android app | Unify |
@@ -45,7 +71,34 @@ scripts          make-app-icon.swift: regenerates the app icon from the Android 
 | `SoundCloud`, `SoundCloudAccount`, `SoundCloudSignInScreen` | `SoundCloud/SoundCloud.swift`, `UI/WebSignInView.swift` |
 | `YouTubeDataSource` (ExoPlayer) | `Playback/YouTubeResourceLoader.swift` (`AVAssetResourceLoaderDelegate`) |
 | `SoundCloudMediaSource` | AVPlayer's own HLS |
-| Android Keystore + SharedPreferences | macOS keychain (secrets) + UserDefaults (device id, matches, visitor id) |
+| `PlaylistCsv`, `ListeningHistoryStore` | `Core/PlaylistCSV.swift`, `Core/ListeningHistory.swift` |
+| `VideoPlayback` (merged media source) | `Playback/MusicVideo.swift` (second player) |
+| `YouTubePages.homePage` | `YouTube/YouTubeHome.swift` |
+| Android Keystore + SharedPreferences | macOS keychain (secrets) + UserDefaults (device id, matches, visitor id) + Application Support (history, imported playlists) |
+
+## When YouTube asks to confirm you are not a bot
+
+YouTube sometimes refuses anonymous playback from a connection. Signed in to YouTube Music, Unify
+then plays through your account, as the Android app does: the first anonymous client is tried, then YouTube
+Music's web client with your session (then the embedded and creator web clients), its address
+unscrambled by yt-dlp's solver, with a proof-of-origin token appended and your cookie sent to
+YouTube's media servers only. A track that needed the account is asked that way first next time.
+Unlike the Android app, which only asks for pictures anonymously, such a track's music video also comes from
+the account's answer. Google may restrict an account it sees used
+by other apps. Without an account Unify says why and stops, rather than skipping through the queue.
+
+It can also mint proof-of-origin tokens as the Android app does. This is **off by default**: tried on a refused
+connection, BotGuard ran and issued its integrity token, but the mobile web and web clients were
+still refused, so it does not lift this check. Turn it on with
+
+```sh
+defaults write in.unify.mac youtube.poTokens -bool true
+```
+
+A hidden web view, which can load nothing itself, runs YouTube's BotGuard challenge, and the stream
+is asked from the mobile web or web client with a token for the anonymous identity, its address
+carrying a token for the video (the bindings of the Android app's InnerTubeX). Web addresses are scrambled by
+YouTube's player script, which `YouTubeDecipher` unscrambles; YouTube changes that script often.
 
 ## Build and run
 
@@ -69,8 +122,10 @@ it lets Unify read the keychain.
 
 The suites keep three things apart:
 
-- **Contracts checked with doubles** (`SpotifyTests`, `YouTubeSoundCloudTests`). These use
-  hand-built Protobuf and JSON answers and no network.
+- **Contracts checked with doubles** (`SpotifyTests`, `YouTubeSoundCloudTests`, `LibraryTests`,
+  `HomeAndVideoTests`, `PoTokenTests`, `AccountPlaybackTests`). These use hand-built Protobuf, JSON and CSV and no network.
+  The token web page has its own check with a stand-in for BotGuard, also without network (the test
+  runner cannot host a web view); the command is at the top of `scripts/potoken-check/main.swift`.
 
   ```sh
   xcodebuild test -project Unify.xcodeproj -scheme Unify
@@ -92,11 +147,15 @@ The suites keep three things apart:
     playback differently. It confirms that the player moves on after a seek to 30 s, then decodes
     the HLS segment at that point separately. The player's own output for SoundCloud is not
     measured.
+  - **Music video:** frames are decoded from the picture and checked against the audio's position
+    (within 0.2 s) at the start, after a seek, after a pause and in the next track, with the audio's
+    decoded signal measured as above.
+  - **Home:** the anonymous Home page and new releases, and a new album opened as a playlist.
 
 - **Live with an account:** nothing in this category has been run yet. These parts are still
-  unverified against the real services: the Spotify sign-in and library reads, the YouTube Music
-  library through a Google sign-in, and the SoundCloud likes and playlists through a SoundCloud
-  sign-in.
+  unverified against the real services: the Spotify sign-in and library reads (including the
+  playlists' add dates), the YouTube Music library and personal Home through a Google sign-in, and
+  the SoundCloud likes (including their dates) and playlists through a SoundCloud sign-in.
 
 A moving position, the playing state or a full buffer does not prove there is sound. New playback
 tests must check the decoded signal.
@@ -110,4 +169,6 @@ does. They are not a developer app registration. The ClientToken device descript
 ## License
 
 GPL-3.0, like the Android app. This app is a translation of the Android app's logic. The YouTube client list and decipher
-transforms come from the Android app's ports of Resona (MIT) and yt-dlp-android (MIT).
+transforms come from the Android app's ports of Resona (MIT) and yt-dlp-android (MIT). `Unify/YouTube/Solver/`
+is [yt-dlp's EJS solver](https://github.com/yt-dlp/ejs) (Unlicense, bundling meriyah, ISC, and
+astring, MIT), as shipped with InnerTubeX; the files keep their notices.

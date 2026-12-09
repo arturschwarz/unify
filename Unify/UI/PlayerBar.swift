@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The mini player along the bottom of the window. Clicking it (outside its controls) opens the large player.
+/// The mini player along the bottom of the window. Its expand button opens the large player.
 struct PlayerBar: View {
     @Environment(Player.self) private var player
     let expand: () -> Void
@@ -20,7 +20,7 @@ struct PlayerBar: View {
                 TransportControls(scale: 1)
                 PlaybackScrubber(compact: true)
             }
-            .frame(minWidth: 300, maxWidth: 640)
+            .frame(minWidth: 240, maxWidth: 640)
             .frame(maxWidth: .infinity)
 
             HStack(spacing: 12) {
@@ -39,8 +39,6 @@ struct PlayerBar: View {
         .frame(maxWidth: .infinity)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
-        .contentShape(Rectangle())
-        .onTapGesture { if player.current != nil { expand() } }
     }
 }
 

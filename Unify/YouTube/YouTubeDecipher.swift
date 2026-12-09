@@ -31,6 +31,13 @@ final class YouTubeDecipher: @unchecked Sendable {
         return try transformN("\(base)&\(name)=\(signature)", js: js)
     }
 
+    /// A web client's direct address with its `n` parameter transformed, without which it is throttled
+    /// or refused.
+    func unthrottled(_ address: String, playerScript: String?) throws -> String {
+        guard let playerScript else { return address }
+        return try transformN(address, js: playerScript)
+    }
+
     private func cached(_ store: inout [Int: String], _ js: String, _ make: () throws -> String) throws -> String {
         lock.lock()
         defer { lock.unlock() }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Searches the chosen services as the query is typed in the sidebar's search field; Return searches at once.
+/// Searches the chosen services as the query is typed in the header's search field; Return searches at once.
 struct SearchView: View {
     @Environment(AppModel.self) private var model
     @State private var scope: Scope = .all
@@ -104,7 +104,7 @@ struct SearchView: View {
             } description: {
                 Text("Sign in to Spotify to search its catalogue. Its tracks play through their YouTube Music match.")
             } actions: {
-                Button("Open Accounts") { model.selection = .accounts }
+                Button("Account Settings") { model.open(.accounts) }
             }
         } else if let outcome, !outcome.tracks.isEmpty {
             TrackTable(tracks: outcome.tracks)
@@ -125,7 +125,7 @@ struct SearchView: View {
                 Label("Search Your Music", systemImage: "magnifyingglass")
             } description: {
                 Text(model.spotifyUser == nil
-                     ? "Find songs on YouTube Music and SoundCloud. Sign in to Spotify with the account button to search it too."
+                     ? "Find songs on YouTube Music and SoundCloud. Sign in to Spotify in Account Settings to search it too."
                      : "Find songs on Spotify, YouTube Music and SoundCloud. Spotify tracks play through their YouTube Music match.")
             }
         }

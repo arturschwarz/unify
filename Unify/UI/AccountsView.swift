@@ -5,6 +5,13 @@ struct AccountsView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        VStack(spacing: 0) {
+            PageHeader(title: "Account Settings", back: "Settings") { model.selection = .settings }
+            form
+        }
+    }
+
+    private var form: some View {
         Form {
             Section {
                 SpotifyAccountSection()
@@ -25,7 +32,7 @@ struct AccountsView: View {
             } header: {
                 Text("YouTube Music")
             } footer: {
-                Text("Search and playback work without an account. Signing in adds your library playlists.")
+                Text("Search and playback work without an account. Signing in adds your library playlists, and Unify uses your account to play the tracks YouTube refuses to play anonymously. Google may restrict accounts it sees used by other apps.")
             }
 
             Section {
@@ -45,7 +52,6 @@ struct AccountsView: View {
         .formStyle(.grouped)
         .frame(maxWidth: 680)
         .frame(maxWidth: .infinity)
-        .navigationTitle("Accounts")
     }
 
     private func signedIn(name: String, detail: String, photo: URL?, signOut: @escaping () -> Void) -> some View {

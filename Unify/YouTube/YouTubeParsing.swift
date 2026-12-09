@@ -8,6 +8,8 @@ struct YouTubeFormat: Equatable {
     var mimeType: String
     var bitrate: Int
     var contentLength: Int64
+    /// The picture's height; 0 for audio.
+    var height: Int = 0
 }
 
 /// Parsers for InnerTube answers (music.youtube.com's WEB_REMIX client and the player endpoint).
@@ -119,6 +121,30 @@ enum YouTubeParsing {
                 mimeType: mime, bitrate: format.int("bitrate") ?? 0, contentLength: format.int64("contentLength") ?? -1
             )
         }
+    }
+
+    /// Picture-only formats AVFoundation decodes: H.264 in MP4. VP9 and AV1 copies are left out.
+    static func videoFormats(_ response: JSONObject) -> [YouTubeFormat] {
+        guard let data = response.object("streamingData") else { return [] }
+        return data.objects("adaptiveFormats").compactMap { format in
+            guard let mime = format.string("mimeType"), mime.hasPrefix("video/mp4"), mime.contains("avc1"),
+                  let height = format.int("height"), height > 0 else { return nil }
+            return YouTubeFormat(
+                itag: format.int("itag") ?? 0, url: format.string("url"),
+                signatureCipher: format.string("signatureCipher") ?? format.string("cipher"),
+                mimeType: mime, bitrate: format.int("bitrate") ?? 0, contentLength: format.int64("contentLength") ?? -1,
+                height: height
+            )
+        }
+    }
+
+    /// The tallest picture at or under [maxHeight] first; past that, the smallest one over it.
+    static func preferredVideo(_ formats: [YouTubeFormat], maxHeight: Int) -> [YouTubeFormat] {
+        let fitting = formats.filter { $0.height <= maxHeight }
+            .sorted { ($0.height, $0.bitrate) > ($1.height, $1.bitrate) }
+        let larger = formats.filter { $0.height > maxHeight }
+            .sorted { ($0.height, $1.bitrate) < ($1.height, $0.bitrate) }
+        return fitting + larger
     }
 
     /// Highest bitrate first; formats with a known length first, since the player can then seek in them.

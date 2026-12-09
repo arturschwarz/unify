@@ -17,9 +17,9 @@ struct YouTubeCredential: Equatable {
     var sapisid: String? { cookieValue(cookie, "SAPISID") ?? cookieValue(cookie, "__Secure-3PAPISID") }
 }
 
-/// The Google account used for YouTube Music library playlists. The cookies come from Google's own
-/// sign-in page, opened in a web view, and are kept in the keychain. Catalogue and audio requests
-/// never use them.
+/// The Google account signed in to YouTube Music, for its library playlists and, as in the Android app, for the
+/// audio of tracks YouTube refuses to play anonymously. The cookies come from Google's own sign-in
+/// page, opened in a web view, and are kept in the keychain. Catalogue and video requests never use them.
 actor YouTubeAccount {
     static let shared = YouTubeAccount()
     private static let vaultAccount = "youtube.account"
@@ -37,6 +37,55 @@ actor YouTubeAccount {
     }
 
     var signedIn: Bool { credential != nil }
+
+    /// Whether the session can be sent with a player request.
+    var canPlay: Bool { credential?.sapisid != nil }
+    var visitorData: String? { credential?.visitorData }
+
+    /// A player answer for the signed-in listener, with the headers the Android app's InnerTubeX sends, and the
+    /// cookie the stream address must be read with.
+    func player(_ videoID: String, client: YouTubeClient, signatureTimestamp: Int?, visitorData: String?) async throws
+        -> (answer: JSONObject, cookie: String) {
+        guard let credential, let sapisid = credential.sapisid else {
+            throw YouTubeFailure(message: "Connect a Google account first.", status: "401")
+        }
+        let origin = "https://\(client.host)"
+        let cookie = playbackCookie(credential.cookie, language: YouTubeMusic.language, region: YouTubeMusic.region)
+        var headers = [
+            "Content-Type": "application/json", "User-Agent": client.userAgent, "Cookie": cookie,
+            "Authorization": sapisidHash(sapisid: sapisid, origin: origin, now: Int(Date().timeIntervalSince1970)),
+            "X-Goog-AuthUser": "0", "Origin": origin, "X-Origin": origin, "Referer": "\(origin)/",
+            "X-Goog-Api-Format-Version": "1", "X-YouTube-Client-Name": client.number, "X-YouTube-Client-Version": client.version,
+            "Accept-Language": "\(YouTubeMusic.language)-\(YouTubeMusic.region),\(YouTubeMusic.language);q=0.9",
+        ]
+        if let visitorData { headers["X-Goog-Visitor-Id"] = visitorData }
+        let url = URL(string: "\(origin)/youtubei/v1/player?prettyPrint=false")!
+        let body = client.playerBody(videoID: videoID, signatureTimestamp: signatureTimestamp, visitorData: visitorData)
+        let (data, response) = try await HTTP.session.data(for: HTTP.request(url, method: "POST", headers: headers, body: body))
+        guard let http = response as? HTTPURLResponse else { throw YouTubeFailure(message: "YouTube did not answer.") }
+        keepRotatedCookies(http, url: url, sent: credential)
+        guard (200..<300).contains(http.statusCode) else {
+            throw YouTubeFailure(message: http.statusCode == 401 ? "Google closed the session. Connect the account again."
+                : "YouTube answered \(http.statusCode).", status: "\(http.statusCode)")
+        }
+        return (try parseJSONObject(data), cookie)
+    }
+
+    /// Google rotates some cookies on its answers: the stored ones follow.
+    private func keepRotatedCookies(_ http: HTTPURLResponse, url: URL, sent credential: YouTubeCredential) {
+        guard self.credential == credential else { return }
+        let fields = http.allHeaderFields.reduce(into: [String: String]()) { all, field in
+            if let name = field.key as? String, let value = field.value as? String { all[name] = value }
+        }
+        let setCookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).map { cookie in
+            cookie.expiresDate.map { $0 < Date() } == true ? "\(cookie.name)=; Max-Age=0" : "\(cookie.name)=\(cookie.value)"
+        }
+        guard !setCookies.isEmpty else { return }
+        let merged = mergeCookies(credential.cookie, setCookies: setCookies)
+        if merged != credential.cookie {
+            save(YouTubeCredential(cookie: merged, visitorData: credential.visitorData, dataSyncID: credential.dataSyncID), nil)
+        }
+    }
 
     /// Checks the cookies with the account menu, then keeps them. The identities read from the page can
     /// be refused (403) while the cookies alone open the account: those are tried without them.
@@ -123,7 +172,8 @@ actor YouTubeAccount {
 
     // MARK: Requests
 
-    private func request(_ endpoint: String, _ body: JSONObject, credential explicit: YouTubeCredential? = nil) async throws -> JSONObject {
+    func request(_ endpoint: String, _ body: JSONObject, query: [(String, String)] = [],
+                 credential explicit: YouTubeCredential? = nil) async throws -> JSONObject {
         guard let credential = explicit ?? credential else { throw YouTubeFailure(message: "Connect a Google account first.", status: "401") }
         guard let sapisid = credential.sapisid else {
             throw YouTubeFailure(message: "The Google session is incomplete. Connect the account again.", status: "401")
@@ -143,29 +193,18 @@ actor YouTubeAccount {
             "X-YouTube-Client-Name": "67", "X-YouTube-Client-Version": YouTubeMusic.musicClientVersion,
         ]
         if let visitor = credential.visitorData { headers["X-Goog-Visitor-Id"] = visitor }
-        let url = URL(string: "\(Self.origin)/youtubei/v1/\(endpoint)?prettyPrint=false")!
+        var url = URL(string: "\(Self.origin)/youtubei/v1/\(endpoint)?prettyPrint=false")!
+        if !query.isEmpty { url = url.appendingQuery(query) }
         let (data, response) = try await HTTP.session.data(for: HTTP.request(url, method: "POST", headers: headers, body: jsonData(payload)))
         guard let http = response as? HTTPURLResponse else { throw YouTubeFailure(message: "YouTube Music did not answer.") }
-        // Google rotates some cookies on its answers: the stored ones follow.
-        if explicit == nil, self.credential == credential {
-            let fields = http.allHeaderFields.reduce(into: [String: String]()) { all, field in
-                if let name = field.key as? String, let value = field.value as? String { all[name] = value }
-            }
-            let setCookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).map { cookie in
-                cookie.expiresDate.map { $0 < Date() } == true ? "\(cookie.name)=; Max-Age=0" : "\(cookie.name)=\(cookie.value)"
-            }
-            if !setCookies.isEmpty {
-                let merged = mergeCookies(credential.cookie, setCookies: setCookies)
-                if merged != credential.cookie { save(YouTubeCredential(cookie: merged, visitorData: credential.visitorData, dataSyncID: credential.dataSyncID), nil) }
-            }
-        }
+        if explicit == nil { keepRotatedCookies(http, url: url, sent: credential) }
         if http.statusCode == 401 { throw YouTubeFailure(message: "Google closed the session. Connect the account again.", status: "401") }
         guard (200..<300).contains(http.statusCode) else {
             // A brand-account delegation that is refused: once more as the main account.
             if http.statusCode == 403, context["user"] != nil, explicit == nil {
                 let main = YouTubeCredential(cookie: credential.cookie, visitorData: credential.visitorData)
                 save(main, nil)
-                return try await request(endpoint, body)
+                return try await request(endpoint, body, query: query)
             }
             throw YouTubeFailure(message: "YouTube Music answered \(http.statusCode).", status: "\(http.statusCode)")
         }
@@ -210,6 +249,17 @@ func mergeCookies(_ cookie: String, setCookies: [String]) -> String {
         }
     }
     return names.compactMap { name in values[name].map { "\(name)=\($0)" } }.joined(separator: "; ")
+}
+
+/// [cookie] with its `PREF` cookie asking for the app's language and region, as the Android app's InnerTubeX sends it.
+func playbackCookie(_ cookie: String, language: String, region: String) -> String {
+    var parts = cookie.split(separator: ";").map { $0.trimmed }.filter { !$0.isEmpty }
+    let index = parts.firstIndex { $0.hasPrefix("PREF=") }
+    var preferences = index.map { parts[$0].dropFirst(5).split(separator: "&").map(String.init) } ?? []
+    preferences.removeAll { $0.hasPrefix("hl=") || $0.hasPrefix("gl=") }
+    let pref = "PREF=" + (preferences + ["hl=\(language)", "gl=\(region)"]).joined(separator: "&")
+    if let index { parts[index] = pref } else { parts.append(pref) }
+    return parts.joined(separator: "; ")
 }
 
 /// The page id of a brand account: `DATASYNC_ID` reads "pageId||accountId" for a brand account and

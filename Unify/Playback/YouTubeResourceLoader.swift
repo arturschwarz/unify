@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import UniformTypeIdentifiers
 
 /// Feeds AVPlayer a YouTube Music audio stream. The address is resolved through the player endpoint,
@@ -13,6 +14,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
     /// Enough of the file's start to hold its whole `moov`.
     static let headBytes: Int64 = 16_384
     private static let refused: Set<Int> = [401, 403, 404, 410]
+    private static let log = Logger(subsystem: "in.unify.mac", category: "playback")
 
     let videoID: String
     let queue = DispatchQueue(label: "in.unify.ytm-loader")
@@ -83,6 +85,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                         data.respond(with: FragmentedMP4.apply(patches, to: chunk, at: offset))
                         offset += Int64(chunk.count)
                     } catch let failure as HTTPFailure where failure.status.map(Self.refused.contains) == true {
+                        Self.log.notice("audio server answered \(failure.status ?? 0) to \(current.client, privacy: .public) at byte \(offset)")
                         attempts += 1
                         if attempts >= 3 { throw failure }
                         current = try await replace(current)
@@ -93,6 +96,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         } catch is CancellationError {
             // AVPlayer cancelled the request or the item was replaced.
         } catch {
+            Self.log.notice("audio could not be read: \(error.localizedDescription, privacy: .public)")
             request.finishLoading(with: error)
         }
     }
@@ -120,6 +124,8 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
             return excluded
         }
         await YouTubeMusic.shared.forgetStream(videoID)
+        // An anonymous address refused while signed in: ask again with the account.
+        if refused.headers["Cookie"] == nil { await YouTubeMusic.shared.askWithAccount(videoID) }
         await YouTubeMusic.shared.renewIdentity()
         let next = try await YouTubeMusic.shared.stream(videoID, excluding: skip)
         let length = next.contentLength > 0 ? next.contentLength : try await readHead(next).total ?? unknownLength()
@@ -132,8 +138,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
 
     /// The first bytes of the file, and its total length when the server states it.
     private func readHead(_ stream: YouTubeStream) async throws -> (data: Data, total: Int64?) {
-        var request = URLRequest(url: stream.url)
-        request.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
+        var request = mediaRequest(stream)
         request.setValue("bytes=0-\(Self.headBytes - 1)", forHTTPHeaderField: "Range")
         request.timeoutInterval = 20
         let (data, response) = try await HTTP.data(request, "YouTube audio")
@@ -142,13 +147,19 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         return (data, total)
     }
 
+    private func mediaRequest(_ stream: YouTubeStream) -> URLRequest {
+        var request = URLRequest(url: stream.url)
+        request.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
+        for (name, value) in stream.headers { request.setValue(value, forHTTPHeaderField: name) }
+        return request
+    }
+
     private func unknownLength() throws -> Int64 {
         throw YouTubeFailure(message: "The audio length is unknown.")
     }
 
     private func fetch(_ stream: YouTubeStream, from start: Int64, through last: Int64) async throws -> Data {
-        var request = URLRequest(url: stream.url)
-        request.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
+        var request = mediaRequest(stream)
         request.setValue("bytes=\(start)-\(last)", forHTTPHeaderField: "Range")
         request.timeoutInterval = 20
         let (data, _) = try await HTTP.data(request, "YouTube audio")

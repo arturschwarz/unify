@@ -52,6 +52,19 @@ final class Player {
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
     private(set) var message: String?
+    /// The YouTube video the current track's audio comes from: at once for a YouTube Music track,
+    /// once the audio is loaded for a match.
+    private(set) var videoID: String?
+    /// Whether that video has a music video. Asked as the track loads, not when the large player
+    /// opens, so that the player slides in with its video button already in place.
+    private(set) var hasMusicVideo = false
+    /// Video or cover as chosen on the large player for this track; nil follows the setting.
+    var videoChoice: Bool?
+    /// The playlist the queue was started from, when it was one.
+    @ObservationIgnored private(set) var context: Music?
+    /// Called once for each track heard long enough to count, with the playlist it was played from.
+    @ObservationIgnored var onListened: ((Music, Music?) -> Void)?
+    @ObservationIgnored private var listened = false
     var volume: Float = UserDefaults.standard.object(forKey: "player.volume") as? Float ?? 0.8 {
         didSet {
             engine.volume = volume
@@ -74,6 +87,7 @@ final class Player {
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var failureObserver: NSObjectProtocol?
     @ObservationIgnored private var rateObservation: NSKeyValueObservation?
+    @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var artwork: (URL, MPMediaItemArtwork)?
 
     init() {
@@ -107,11 +121,12 @@ final class Player {
 
     // MARK: Controls
 
-    func play(_ tracks: [Music], startAt start: Int) {
+    func play(_ tracks: [Music], startAt start: Int, context: Music? = nil) {
         let playable = tracks.filter { $0.kind == .track }
         guard !playable.isEmpty else { return }
         let target = tracks.indices.contains(start) ? tracks[start] : playable[0]
         queue = playable
+        self.context = context
         let position = playable.firstIndex { $0 == target } ?? 0
         load(position)
     }
@@ -173,13 +188,20 @@ final class Player {
         self.position = 0
         duration = Double(queue[position].durationMs) / 1000
         message = nil
+        videoID = nil
+        hasMusicVideo = false
+        videoChoice = nil
+        listened = false
         isLoading = true
         loader?.cancelAll()
         loader = nil
         engine.replaceCurrentItem(with: nil)
         updateNowPlaying()
         let music = queue[position]
-        Task {
+        // A YouTube Music track's video is the track itself: known before its audio is, so the
+        // picture can load alongside.
+        if music.id.hasPrefix(YouTubeIDs.track) { learn(videoID: String(music.id.dropFirst(YouTubeIDs.track.count)), attempt: attempt) }
+        Task { [self] in
             do {
                 let prepared = try await PlaybackSource.prepare(music)
                 if let track = try? await prepared.item.asset.loadTracks(withMediaType: .audio).first {
@@ -190,7 +212,18 @@ final class Player {
                     return
                 }
                 loader = prepared.loader
+                if let id = prepared.videoID, id != videoID { learn(videoID: id, attempt: attempt) }
                 isLoading = false
+                // A track that cannot start at all fails here, without ever "failing to play to the end".
+                statusObservation = prepared.item.observe(\.status) { [weak self] item, _ in
+                    guard item.status == .failed else { return }
+                    let reason = item.error?.localizedDescription
+                    Task { @MainActor in
+                        guard let self, attempt == self.generation else { return }
+                        self.message = reason.map { "This track could not be played: \($0)" } ?? "This track could not be played."
+                        self.engine.pause()
+                    }
+                }
                 engine.replaceCurrentItem(with: prepared.item)
                 engine.play()
                 updateNowPlaying()
@@ -198,12 +231,21 @@ final class Player {
                 guard attempt == generation else { return }
                 isLoading = false
                 message = error.localizedDescription
-                // An unplayable track is skipped, as a playlist would be in the Android app.
-                if hasNext {
+                // An unplayable track is skipped, as a playlist would be in the Android app. Not when YouTube refuses
+                // this connection: the next tracks would be refused too, each at the cost of more requests.
+                if hasNext, (error as? YouTubeFailure)?.status != YouTubeFailure.botCheck {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     if attempt == generation { next() }
                 }
             }
+        }
+    }
+
+    private func learn(videoID id: String, attempt: Int) {
+        videoID = id
+        Task {
+            let found = (try? await YouTubeMusic.shared.hasMusicVideo(id)) == true
+            if attempt == generation { hasMusicVideo = found }
         }
     }
 
@@ -213,6 +255,15 @@ final class Player {
             duration = itemDuration.seconds
         }
         if !seeking { position = time.seconds }
+        if !listened, engine.timeControlStatus == .playing, position >= Self.listenThreshold(duration: duration), let current {
+            listened = true
+            onListened?(current, context)
+        }
+    }
+
+    /// How far into a track it counts as heard: ten seconds, or half of a very short one.
+    nonisolated static func listenThreshold(duration: Double) -> Double {
+        duration > 0 ? min(10, duration / 2) : 10
     }
 
     // MARK: Now Playing

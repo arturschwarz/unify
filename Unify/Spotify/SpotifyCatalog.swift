@@ -38,13 +38,13 @@ actor SpotifyCatalog {
     }
 
     /// Saved tracks (Collection v2 set `collection`), newest first, hydrated up to [limit].
-    func likedSongs(limit: Int = 1000) async throws -> [Music] {
+    func likedSongs(limit: Int = 1000) async throws -> TrackList {
         let username = try await SpotifySession.shared.requireUsername()
-        let uris = try await collection(username: username, set: "collection").filter { $0.hasPrefix("spotify:track:") }
-        return try await hydrate(Array(uris.prefix(limit)))
+        let saved = try await collection(username: username, set: "collection").filter { $0.uri.hasPrefix("spotify:track:") }
+        return try await trackList(Array(saved.prefix(limit)), newestFirst: true)
     }
 
-    private func collection(username: String, set: String) async throws -> [String] {
+    private func collection(username: String, set: String) async throws -> [(uri: String, added: Date?)] {
         var found: [String: Int] = [:]
         var order = [String]()
         var token = ""
@@ -73,15 +73,28 @@ actor SpotifyCatalog {
             if token.isEmpty { break }
         }
         return order.filter { found[$0] != nil }.sorted { (found[$0] ?? 0) > (found[$1] ?? 0) }
+            .map { uri in (uri, found[uri].flatMap { $0 > 0 ? Date(timeIntervalSince1970: Double($0)) : nil }) }
+    }
+
+    /// [entries] with their metadata, in order and with duplicates; unknown tracks are left out.
+    private func trackList(_ entries: [(uri: String, added: Date?)], newestFirst: Bool = false) async throws -> TrackList {
+        _ = try await hydrate(entries.map(\.uri))
+        var list = TrackList(newestFirst: newestFirst)
+        for entry in entries {
+            guard let music = cache[entry.uri] else { continue }
+            list.tracks.append(music)
+            list.addedAt.append(entry.added)
+        }
+        return list
     }
 
     /// Every track of a playlist, in order and with duplicates, 100 rows per page.
-    func playlistTracks(_ uri: String) async throws -> [Music] {
+    func playlistTracks(_ uri: String) async throws -> TrackList {
         guard let canonical = SpotifyIDs.canonical(uri), canonical.hasPrefix("spotify:playlist:") else {
             throw SpotifyFailure(message: "Invalid Spotify playlist.")
         }
         let id = canonical.split(separator: ":").last.map(String.init) ?? ""
-        var entries = [String]()
+        var entries = [(uri: String, added: Date?)]()
         var from = 0
         while true {
             let data = try await SpotifyHTTP.authenticated("playlist/v2/playlist/\(id)", query: [
@@ -89,11 +102,11 @@ actor SpotifyCatalog {
                 ("decorate", "revision,attributes,length,owner,capabilities,status_code"),
             ], operation: "Spotify playlist")
             let page = try SpotifyDecoding.playlistPage(data)
-            entries += page.uris
+            entries += zip(page.uris, page.added).map { (uri: $0, added: $1) }
             from += page.rawCount
             if !page.hasMore || page.rawCount == 0 || from >= 10_000 { break }
         }
-        return try await hydrate(entries)
+        return try await trackList(entries)
     }
 
     /// The listener's display name and picture, from the profile service the Android client reads.
@@ -188,6 +201,8 @@ enum SpotifyDecoding {
     struct Page {
         var items: [Music] = []
         var uris: [String] = []
+        /// When each of [uris] was added (`ItemAttributes.timestamp`), nil when the answer does not say.
+        var added: [Date?] = []
         var rawCount: Int
         var hasMore: Bool
     }
@@ -219,9 +234,13 @@ enum SpotifyDecoding {
         let list = try Proto(data)
         let contents = list.message(5)
         let raw = contents?.messages(3) ?? []
-        let uris = raw.compactMap { $0.text(1).flatMap(SpotifyIDs.canonical) }.filter { $0.hasPrefix("spotify:track:") }
+        let tracks = raw.compactMap { item -> (String, Date?)? in
+            guard let uri = item.text(1).flatMap(SpotifyIDs.canonical), uri.hasPrefix("spotify:track:") else { return nil }
+            let milliseconds = item.message(2)?.number(2) ?? 0
+            return (uri, milliseconds > 0 ? Date(timeIntervalSince1970: Double(milliseconds) / 1000) : nil)
+        }
         let total = list.number(2) ?? raw.count
-        return Page(uris: uris, rawCount: raw.count,
+        return Page(uris: tracks.map(\.0), added: tracks.map(\.1), rawCount: raw.count,
                     hasMore: contents?.number(2) == 1 || (contents?.number(1) ?? 0) + raw.count < total)
     }
 

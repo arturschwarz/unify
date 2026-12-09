@@ -3,7 +3,10 @@ import SwiftUI
 /// Tracks of a page; double-click (or Return) plays from that row, with the rest of the list queued.
 struct TrackTable: View {
     @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var model
     let tracks: [Music]
+    /// The playlist the tracks belong to, when they are one.
+    var context: Music?
 
     private struct Row: Identifiable {
         let id: Int
@@ -41,10 +44,32 @@ struct TrackTable: View {
         }
         .contextMenu(forSelectionType: Int.self) { ids in
             if let first = ids.min() {
-                Button("Play") { player.play(tracks, startAt: first) }
+                Button("Play") { player.play(tracks, startAt: first, context: context) }
+                playlistActions(ids)
             }
         } primaryAction: { ids in
-            if let first = ids.min() { player.play(tracks, startAt: first) }
+            if let first = ids.min() { player.play(tracks, startAt: first, context: context) }
+        }
+        // Rows are numbered by position: a new order must not keep the old selection.
+        .onChange(of: tracks) { selection.removeAll() }
+    }
+
+    /// Adding the chosen songs to a playlist on this Mac, or taking them out of one.
+    @ViewBuilder
+    private func playlistActions(_ ids: Set<Int>) -> some View {
+        let chosen = ids.sorted().filter(tracks.indices.contains).map { tracks[$0] }
+        if !model.local.all.isEmpty { Divider() }
+        ForEach(model.local.all) { playlist in
+            if context?.id == playlist.id {
+                Button("Remove from \(playlist.name)", role: .destructive) { model.removeRows(ids, of: tracks, from: playlist.id) }
+            } else {
+                if !chosen.allSatisfy(playlist.contains) {
+                    Button("Add to \(playlist.name)") { model.local.add(chosen, to: playlist.id) }
+                }
+                if chosen.contains(where: playlist.contains) {
+                    Button("Remove from \(playlist.name)", role: .destructive) { model.local.remove(chosen, from: playlist.id) }
+                }
+            }
         }
     }
 }

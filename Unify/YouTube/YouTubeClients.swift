@@ -16,6 +16,11 @@ struct YouTubeClient: Hashable {
     /// The signature timestamp comes from the web player script and only suits browser clients.
     var sendsSignatureTimestamp = false
     var embedded = false
+    /// A web client asked with a proof-of-origin token, when YouTube puts its bot check on the others.
+    var attested = false
+    /// For the account's clients: whether the stream address needs a proof-of-origin token.
+    var needsStreamToken = false
+    var host = "www.youtube.com"
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.name == rhs.name }
     func hash(into hasher: inout Hasher) { hasher.combine(name) }
@@ -60,6 +65,31 @@ struct YouTubeClient: Hashable {
         web,
     ]
 
+    /// The web clients a BotGuard token vouches for, mobile web first.
+    static let attesting: [YouTubeClient] = [
+        YouTubeClient(
+            name: "MWEB", number: "2", version: "2.20260115.01.00",
+            userAgent: "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)",
+            apiKey: webAPIKey, usesPlaybackContext: true, sendsSignatureTimestamp: true, attested: true
+        ),
+        YouTubeClient(
+            name: "WEB", number: "1", version: web.version, userAgent: web.userAgent, extraFields: web.extraFields,
+            apiKey: webAPIKey, usesPlaybackContext: true, sendsSignatureTimestamp: true, attested: true
+        ),
+    ]
+
+    private static let accountAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+
+    /// The web clients asked with the signed-in account, as the Android app's InnerTubeX does, in its order.
+    static let account: [YouTubeClient] = [
+        YouTubeClient(name: "WEB_REMIX", number: "67", version: "1.20260707.12.00", userAgent: accountAgent,
+                      usesPlaybackContext: true, sendsSignatureTimestamp: true, needsStreamToken: true, host: "music.youtube.com"),
+        YouTubeClient(name: "WEB_EMBEDDED_PLAYER", number: "56", version: "2.20260708.00.00", userAgent: accountAgent,
+                      usesPlaybackContext: true, sendsSignatureTimestamp: true, embedded: true),
+        YouTubeClient(name: "WEB_CREATOR", number: "62", version: "1.20260708.06.00", userAgent: accountAgent,
+                      usesPlaybackContext: true, sendsSignatureTimestamp: true, needsStreamToken: true),
+    ]
+
     static let web = YouTubeClient(
         name: "WEB", number: "1", version: "2.20260114.08.00",
         userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -71,13 +101,14 @@ struct YouTubeClient: Hashable {
         URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false" + (apiKey.map { "&key=\($0)" } ?? ""))!
     }
 
-    func playerBody(videoID: String, signatureTimestamp: Int?, visitorData: String?) -> Data {
+    func playerBody(videoID: String, signatureTimestamp: Int?, visitorData: String?, poToken: String? = nil) -> Data {
         var client: JSONObject = ["clientName": name, "clientVersion": version, "userAgent": userAgent, "hl": "en", "gl": "US"]
         if let androidSDKVersion { client["androidSdkVersion"] = androidSDKVersion }
         if let visitorData { client["visitorData"] = visitorData }
         if name == "WEB" { client["utcOffsetMinutes"] = 0 }
         for (key, value) in extraFields { client[key] = value }
         var body: JSONObject = ["context": ["client": client], "videoId": videoID, "racyCheckOk": true, "contentCheckOk": true]
+        if let poToken { body["serviceIntegrityDimensions"] = ["poToken": poToken] }
         if embedded { body["thirdParty"] = ["embedUrl": "https://www.youtube.com/watch?v=\(videoID)"] }
         if usesPlaybackContext {
             var playback: JSONObject = ["html5Preference": "HTML5_PREF_WANTS"]
