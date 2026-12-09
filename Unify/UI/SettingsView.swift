@@ -27,6 +27,7 @@ struct PageHeader: View {
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Preferences.videoByDefault) private var videoByDefault = false
+    @AppStorage(Preferences.appearance) private var appearance = AppearanceMode.system
     @State private var clearingHistory = false
 
     var body: some View {
@@ -58,6 +59,18 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            SettingsGroup(title: "Appearance", footer: "System follows the light or dark appearance set in System Settings.") {
+                SettingsRow(label: "Mode") {
+                    Picker("Mode", selection: $appearance) {
+                        ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            .onChange(of: appearance) { _, mode in mode.apply() }
 
             SettingsGroup(title: "Playback", footer: "A YouTube Music track with a music video loads it while playing, so the full screen player opens on the video. This uses much more data, even if you never open the player. When off, the button on the cover shows the video.") {
                 SettingsToggle("Show video by default for YouTube Music", isOn: $videoByDefault)

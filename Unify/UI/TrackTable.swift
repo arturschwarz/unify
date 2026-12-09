@@ -57,14 +57,16 @@ struct TrackTable: View {
         .onChange(of: tracks) { selection.removeAll() }
     }
 
-    /// The speaker by the track that plays: lime, or dark on a light selection.
+    /// The speaker by the track that plays: in the theme's lime, or the selected row's text colour.
 private struct NowPlayingMark: View {
     let playing: Bool
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         Image(systemName: playing ? "speaker.wave.2.fill" : "speaker.fill")
-            .foregroundStyle(prominence == .increased && Theme.selectionIsLight ? Theme.onAccent : Theme.accent)
+            .foregroundStyle(prominence == .increased
+                ? (Theme.selectionIsLight ? Theme.onAccent : Theme.onSelection)
+                : Theme.ink)
     }
 }
 

@@ -300,9 +300,9 @@ private struct RepeatButton: View {
             Image(systemName: mode == .one ? "repeat.1" : "repeat")
                 .font(.system(size: 14, weight: .semibold))
                 // Lime while repeating, grey when off.
-                .foregroundStyle(mode == .off ? Color.secondary : Theme.accent)
+                .foregroundStyle(mode == .off ? Color.secondary : Theme.ink)
                 .frame(width: 30, height: 30)
-                .background(Circle().fill(mode == .off ? Theme.text.opacity(hovered ? 0.08 : 0) : Theme.accent.opacity(hovered ? 0.24 : 0.16)))
+                .background(Circle().fill(mode == .off ? Theme.text.opacity(hovered ? 0.08 : 0) : Theme.ink.opacity(hovered ? 0.24 : 0.16)))
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
@@ -380,7 +380,7 @@ private struct QueueRow: View {
     }
 
     private var background: AnyShapeStyle {
-        if isSelected { return AnyShapeStyle(Theme.accent.opacity(0.2)) }
+        if isSelected { return AnyShapeStyle(Theme.ink.opacity(0.2)) }
         if place == .current { return AnyShapeStyle(Theme.cardHover) }
         return hovering ? AnyShapeStyle(Theme.card) : AnyShapeStyle(.clear)
     }

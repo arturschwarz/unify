@@ -6,8 +6,7 @@ struct UnifyApp: App {
     private let player = Player.shared
 
     init() {
-        // Unify is always dark, menus, alerts and open panels included.
-        NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+        AppearanceMode.saved.apply()
     }
 
     var body: some Scene {

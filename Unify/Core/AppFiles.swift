@@ -38,4 +38,6 @@ enum Preferences {
     /// Whether a refused stream is asked again with proof-of-origin tokens. Off: against a flagged
     /// connection it did not lift YouTube's bot check, and each try costs more requests.
     static let poTokens = "youtube.poTokens"
+    /// Light, dark or as the system is set, as the name of an `AppearanceMode`.
+    static let appearance = "appearance"
 }

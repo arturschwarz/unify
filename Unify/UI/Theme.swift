@@ -1,30 +1,74 @@
 import AppKit
 import SwiftUI
 
-/// Unify's colours ("Acid Lime"): a near-black ground, off-white text and a lime accent, with a deeper
-/// lime for pressed lime controls and the end of lime gradients. The app is always dark.
+/// Unify's colours ("Acid Lime"): #131313 and #F5F5F5 as ground and text (swapped between dark and
+/// light), the lime #E3FF77 as the accent and the deeper lime #A8CC45 for pressed lime controls and
+/// the end of lime gradients. Each colour follows the appearance of the view it is drawn in.
 enum Theme {
-    static let background = Color(rgb: 0x131313)
-    static let text = Color(rgb: 0xF5F5F5)
+    static let background = adaptive(light: 0xF5F5F5, dark: 0x131313)
+    static let text = adaptive(light: 0x131313, dark: 0xF5F5F5)
+    /// The lime as a fill, always with dark text or symbols on it.
     static let accent = Color(rgb: 0xE3FF77)
     static let accentDeep = Color(rgb: 0xA8CC45)
+    /// The lime as text and symbols on the ground. Lime cannot be read on the light ground, so there
+    /// it is an olive of the same hue, dark enough for text (4.5:1).
+    static let ink = adaptive(light: 0x5A7A0A, dark: 0xE3FF77)
 
-    /// Text and symbols on the lime accent: off-white on lime cannot be read.
-    static let onAccent = background
+    /// Text and symbols on the lime: off-white on lime cannot be read.
+    static let onAccent = Color(rgb: 0x131313)
+    /// Text on a dark selection, in either appearance.
+    static let onSelection = Color(rgb: 0xF5F5F5)
     /// Raised areas along the edges of the window: the sidebar and the mini player.
-    static let raised = Color(rgb: 0x1A1A1A)
+    static let raised = adaptive(light: 0xEBEBEB, dark: 0x1A1A1A)
     /// Cards and fields on the ground, and the same under the pointer.
     static let card = text.opacity(0.06)
     static let cardHover = text.opacity(0.1)
 
-    static let nsBackground = NSColor(rgb: 0x131313)
-
     /// Whether selected rows are drawn light. Selections take the system's accent: the theme's lime
     /// only when the accent is set to Multicolor, otherwise the colour chosen there, such as Graphite.
     static var selectionIsLight: Bool {
-        guard let color = NSColor.selectedContentBackgroundColor.usingColorSpace(.sRGB) else { return false }
-        let luminance = 0.2126 * color.redComponent + 0.7152 * color.greenComponent + 0.0722 * color.blueComponent
+        var luminance = 0.0
+        NSApplication.shared.effectiveAppearance.performAsCurrentDrawingAppearance {
+            guard let color = NSColor.selectedContentBackgroundColor.usingColorSpace(.sRGB) else { return }
+            luminance = 0.2126 * color.redComponent + 0.7152 * color.greenComponent + 0.0722 * color.blueComponent
+        }
         return luminance > 0.5
+    }
+
+    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            NSColor(rgb: appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+        })
+    }
+}
+
+/// Whether the app is light or dark: as the system is set, or always one of them.
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    /// The choice saved in Settings, System when there is none.
+    static var saved: AppearanceMode {
+        UserDefaults.standard.string(forKey: Preferences.appearance).flatMap(AppearanceMode.init) ?? .system
+    }
+
+    /// Gives every window this appearance, menus, alerts and open panels included.
+    @MainActor
+    func apply() {
+        NSApplication.shared.appearance = switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
     }
 }
 
@@ -44,15 +88,16 @@ extension NSColor {
 }
 
 extension View {
-    /// The theme for a window's content: dark, with the theme's text and accent.
+    /// The theme for a window's content: its ground, text and accent. Light or dark comes from the
+    /// app's appearance (`AppearanceMode`).
     func unifyTheme() -> some View {
-        preferredColorScheme(.dark)
-            .tint(Theme.accent)
+        tint(Theme.ink)
             .foregroundStyle(Theme.text)
             .containerBackground(Theme.background, for: .window)
     }
 
-    /// Text in a list or table row: dark on a light selection such as the lime, the theme's text otherwise.
+    /// Text in a list or table row: dark on a light selection such as the lime, light on a dark one,
+    /// the theme's text when not selected.
     func rowForeground() -> some View { modifier(RowForeground()) }
 }
 
@@ -60,7 +105,9 @@ private struct RowForeground: ViewModifier {
     @Environment(\.backgroundProminence) private var prominence
 
     func body(content: Content) -> some View {
-        content.foregroundStyle(prominence == .increased && Theme.selectionIsLight ? Theme.onAccent : Theme.text)
+        content.foregroundStyle(prominence == .increased
+            ? (Theme.selectionIsLight ? Theme.onAccent : Theme.onSelection)
+            : Theme.text)
     }
 }
 
