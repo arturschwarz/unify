@@ -10,6 +10,15 @@ enum AppFiles {
         return folder.appendingPathComponent(name)
     }
 
+    /// A folder of Unify's in the user's Caches: kept between launches, but the system may clear it.
+    static func cacheFolder(_ name: String) -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let folder = caches.appendingPathComponent("in.unify.mac", isDirectory: true).appendingPathComponent(name, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
     /// The JSON in [file], or nil when there is none. A file that cannot be read is moved aside, so
     /// that the next save does not write over it.
     static func read<Value: Decodable>(_ type: Value.Type, from file: URL) -> Value? {
@@ -40,4 +49,9 @@ enum Preferences {
     static let poTokens = "youtube.poTokens"
     /// Light, dark or as the system is set, as the name of an `AppearanceMode`.
     static let appearance = "appearance"
+    /// Whether the equalizer shapes what plays, and its gains in decibels from the lowest band up.
+    static let equalizerEnabled = "equalizer.enabled"
+    static let equalizerGains = "equalizer.gains"
+    /// How many seconds the end of a song and the start of the next overlap; 0 for none.
+    static let crossfade = "player.crossfade"
 }

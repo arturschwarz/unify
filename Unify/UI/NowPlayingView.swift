@@ -165,7 +165,7 @@ struct VideoLoader: View {
         let wanted = preference.loads(playerOnScreen: model.nowPlayingOnScreen)
         Color.clear
             .onChange(of: Request(videoID: wanted ? player.videoID : nil, playerOnScreen: model.nowPlayingOnScreen), initial: true) { _, request in
-                model.video.follow(request.videoID, audio: player.engine) {
+                model.video.follow(request.videoID, audio: { player.engine }) {
                     NSApplication.shared.occlusionState.contains(.visible)
                 }
             }

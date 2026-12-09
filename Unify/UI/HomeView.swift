@@ -109,7 +109,7 @@ struct HomeView: View {
     @ViewBuilder
     private func releases(width: CGFloat) -> some View {
         if !model.home.releases.isEmpty {
-            Text("New Music").font(.title.bold()).padding(.bottom, -16)
+            Text(model.home.releasesArePersonal ? "New Music for You" : "New Music").font(.title.bold()).padding(.bottom, -16)
             ForEach(model.home.releases) { shelf($0.title, $0.items, width: width) }
         }
     }

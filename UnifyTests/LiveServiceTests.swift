@@ -57,6 +57,132 @@ final class LiveServiceTests: XCTestCase {
         player.togglePlayPause()
     }
 
+    /// The equalizer runs in the same tap the meter reads: with a preset on, there is still sound after
+    /// a seek, measured after the equalizer.
+    func testEqualizedYouTubeSignalAfterSeek() async throws {
+        let found = try await YouTubeMusic.shared.search("Daft Punk Get Lucky")
+        let track = try XCTUnwrap(found.first { $0.durationMs > 90_000 })
+        let equalizer = Equalizer.shared
+        let saved = (equalizer.enabled, equalizer.gains)
+        defer { (equalizer.enabled, equalizer.gains) = saved }
+        equalizer.apply(EqualizerPreset.all.first { $0.name == "Bass Boost" }!)
+        equalizer.enabled = true
+        let player = Player.shared
+        player.volume = 0
+        player.play([track], startAt: 0)
+        try await waitForPlayback(player, track: track)
+        try await assertSound(player, label: "equalized, from the start")
+        player.seek(to: (player.duration * 0.5).rounded())
+        try await assertSound(player, label: "equalized, after a seek")
+        player.togglePlayPause()
+    }
+
+    /// With songs overlapping, the next one takes over before the first has ended, and there is sound
+    /// while both play and after the first has faded out.
+    func testCrossfadeHandsOverBeforeTheEndWithSoundThroughout() async throws {
+        let found = try await YouTubeMusic.shared.search("Daft Punk Get Lucky")
+        let tracks = Array(found.filter { $0.durationMs > 90_000 }.prefix(2))
+        XCTAssertEqual(tracks.count, 2, "two long enough tracks to play")
+        let overlap = 4.0
+        let saved = UserDefaults.standard.double(forKey: Preferences.crossfade)
+        UserDefaults.standard.set(overlap, forKey: Preferences.crossfade)
+        defer { UserDefaults.standard.set(saved, forKey: Preferences.crossfade) }
+        let player = Player.shared
+        player.volume = 0
+        player.play(tracks, startAt: 0)
+        try await waitForPlayback(player, track: tracks[0])
+
+        let lead = 26.0
+        player.seek(to: player.duration - lead)
+        let seekedAt = Date()
+        let deadline = seekedAt.addingTimeInterval(lead + 10)
+        while player.current != tracks[1], Date() < deadline {
+            if let message = player.message { XCTFail(message); return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertEqual(player.current, tracks[1], "the next song took over")
+        let handedOver = Date().timeIntervalSince(seekedAt)
+        print("live: crossfade began \(handedOver) s after the seek, \(lead - handedOver) s before the end")
+        XCTAssertLessThan(handedOver, lead - overlap + 2, "it began about \(Int(overlap)) s before the first song's end")
+        XCTAssertGreaterThan(handedOver, lead - overlap - 2, "and not long before")
+        try await assertSound(player, label: "while both songs play")
+        try await Task.sleep(nanoseconds: UInt64(overlap * 1_000_000_000))
+        try await assertSound(player, label: "after the first song faded out")
+        XCTAssertTrue(player.isPlaying)
+        XCTAssertGreaterThan(player.position, overlap, "the new song's own position")
+        player.togglePlayPause()
+    }
+
+    /// A YouTube Music track and a SoundCloud HLS track are downloaded as playback reads them, each
+    /// file is as long as its song, and each plays from the file with sound after a seek.
+    func testDownloadedYouTubeAndSoundCloudHLSFilesPlayWithSound() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("unify-live-downloads-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let collection = Music(id: "local:playlist:live-downloads", title: "Live", subtitle: "", kind: .playlist)
+        defer { Downloads.shared.remove(collection.id) }
+
+        var songs = [Music]()
+        let results = try await YouTubeMusic.shared.search("Daft Punk Get Lucky")
+        let youtube = try XCTUnwrap(results.first { $0.durationMs > 90_000 })
+        songs.append(youtube)
+        for candidate in try await SoundCloud.shared.searchTracks("lofi hip hop beat", limit: 20) where candidate.durationMs > 60_000 {
+            guard let id = Int64(candidate.id.dropFirst(SoundCloudIDs.track.count)),
+                  let stream = try? await SoundCloud.shared.stream(id), stream.hls else { continue }
+            songs.append(candidate)
+            break
+        }
+        XCTAssertEqual(songs.count, 2, "a SoundCloud track served over HLS")
+
+        let player = Player.shared
+        player.volume = 0
+        for song in songs {
+            let started = Date()
+            let downloaded = try await TrackDownloader.download(song, into: folder) { _ in }
+            let file = folder.appendingPathComponent(downloaded.file)
+            let length = try await AVURLAsset(url: file).load(.duration).seconds
+            print("live: downloaded \(song.source.label) as \(downloaded.file), \(downloaded.bytes) bytes in \(Int(Date().timeIntervalSince(started))) s, \(length) s long")
+            XCTAssertGreaterThan(downloaded.bytes, 500_000)
+            XCTAssertEqual(length, Double(song.durationMs) / 1000, accuracy: 3, "\(song.source.label): the file is the whole song")
+
+            try Downloads.shared.adopt(file, as: song, in: collection)
+            player.play([song], startAt: 0)
+            try await waitForPlayback(player, track: song)
+            try await assertSound(player, label: "\(song.source.label) download, from the start")
+            player.seek(to: (length * 0.6).rounded())
+            try await assertSound(player, label: "\(song.source.label) download, after a seek")
+            player.togglePlayPause()
+        }
+    }
+
+    /// Home's new music reads artists' pages: each liked artist's is found by name, gives releases with
+    /// their years, and relates other artists whose pages are read too. A release opens as a list of songs.
+    func testArtistPagesGiveReleasesAndRelatedArtists() async throws {
+        let taste = [TasteArtist(name: "Daft Punk", weight: 10), TasteArtist(name: "Justice", weight: 5)]
+        let found = await NewMusicFeed.shared.releases(for: taste)
+        for page in found.own + found.related {
+            print("live: \(page.artist) (\(page.weight)): \(page.releases.count) releases, newest \(page.releases.compactMap { YouTubeParsing.releaseYear($0.subtitle) }.max() ?? 0)")
+        }
+        XCTAssertEqual(found.own.map(\.artist), ["Daft Punk", "Justice"], "both pages found by name")
+        let releases = found.own.flatMap(\.releases)
+        XCTAssertGreaterThan(releases.count, 5)
+        let dated = releases.filter { YouTubeParsing.releaseYear($0.subtitle) != nil }
+        XCTAssertGreaterThan(Double(dated.count), Double(releases.count) * 0.8, "releases carry their year")
+        XCTAssertFalse(found.related.isEmpty, "related artists' pages were read")
+        XCTAssertTrue(found.related.allSatisfy { !["daft punk", "justice"].contains($0.artist.lowercased()) })
+
+        let model = AppModel(history: ListeningHistory(file: FileManager.default.temporaryDirectory.appendingPathComponent("h-\(UUID().uuidString).json")),
+                             local: LocalPlaylists(file: FileManager.default.temporaryDirectory.appendingPathComponent("p-\(UUID().uuidString).json")))
+        let album = try XCTUnwrap(releases.first)
+        let songs = try await model.trackList(for: model.page(for: album))
+        print("live: \(album.title) (\(album.subtitle)) opens with \(songs.tracks.count) songs")
+        XCTAssertFalse(songs.tracks.isEmpty, "a release opens as its songs")
+
+        let shelves = NewMusicPicks.shelves(own: found.own, related: found.related, everyone: [],
+                                            year: Calendar.current.component(.year, from: Date()))
+        print("live: shelves", shelves.map { "\($0.title): \($0.items.count)" })
+    }
+
     /// Repeat One plays the same item again from its start when it ends, without loading it anew; Repeat
     /// All goes from the last track back to the first. Both must give sound, not just a moving position.
     func testRepeatOneAndRepeatAllKeepTheSoundGoing() async throws {
@@ -135,7 +261,7 @@ final class LiveServiceTests: XCTestCase {
             let start = Date()
             player.play([track], startAt: 0)
             XCTAssertEqual(player.videoID, id, "known before the audio is")
-            video.follow(player.videoID, audio: player.engine) { true }
+            video.follow(player.videoID, audio: { player.engine }) { true }
             while !video.ready, !video.failed, Date().timeIntervalSince(start) < 15 { try await Task.sleep(nanoseconds: 20_000_000) }
             let wait = Date().timeIntervalSince(start)
             print("live: video of \(name) ready \(String(format: "%.2f", wait)) s after play")
@@ -144,7 +270,7 @@ final class LiveServiceTests: XCTestCase {
             try await waitForPlayback(player, track: track)
             try await assertPicture(video, player, label: "preloaded \(name)")
         }
-        video.follow(nil, audio: player.engine) { true }
+        video.follow(nil, audio: { player.engine }) { true }
         player.togglePlayPause()
     }
 
@@ -165,7 +291,7 @@ final class LiveServiceTests: XCTestCase {
         player.play([first, second], startAt: 0)
         try await waitForPlayback(player, track: first)
         let video = MusicVideo()
-        var following = Task { await video.show(player.videoID, following: player.engine) }
+        var following = Task { await video.show(player.videoID, following: { player.engine }) }
         defer { following.cancel() }
 
         try await assertPicture(video, player, label: "at the start")
@@ -187,7 +313,7 @@ final class LiveServiceTests: XCTestCase {
         try await waitForPlayback(player, track: second, timeout: 20)
         // The large player restarts this when the video playing changes.
         following.cancel()
-        following = Task { await video.show(player.videoID, following: player.engine) }
+        following = Task { await video.show(player.videoID, following: { player.engine }) }
         try await assertPicture(video, player, label: "in the next track")
         try await assertSound(player, label: "video: after the transition")
 

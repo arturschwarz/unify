@@ -162,3 +162,71 @@ extension YouTubeAccount {
         try await YouTubeMusic.homePages { body, query in try await self.request("browse", body, query: query) }
     }
 }
+
+/// An artist's page on YouTube Music: their albums, singles and EPs, and the artists it relates.
+struct ArtistPage: Equatable {
+    var releases: [Music] = []
+    var related: [Music] = []
+}
+
+extension YouTubeParsing {
+    struct ArtistLink: Equatable {
+        let name: String
+        let browseID: String
+    }
+
+    /// Every artist a response credits with a link to their page, each once, in order.
+    static func artistLinks(_ response: Any) -> [ArtistLink] {
+        var links = [ArtistLink]()
+        var seen = Set<String>()
+        walkJSON(response) { node in
+            guard let name = node.string("text"),
+                  let browse = node.object("navigationEndpoint")?.object("browseEndpoint"),
+                  let id = browse.string("browseId"),
+                  browse.object("browseEndpointContextSupportedConfigs")?.object("browseEndpointContextMusicConfig")?
+                    .string("pageType") == "MUSIC_PAGE_TYPE_ARTIST",
+                  seen.insert(id).inserted else { return }
+            links.append(ArtistLink(name: name, browseID: id))
+        }
+        return links
+    }
+
+    /// The releases and related artists of an artist's page. Releases name [artist], since the page
+    /// leaves the artist out of their lines; what the artist only appears on is left out.
+    static func artistPage(_ response: JSONObject, artist: String) -> ArtistPage {
+        var page = ArtistPage()
+        var seen = Set<String>()
+        for shelf in shelves(response) {
+            let title = shelf.title.lowercased()
+            if title.contains("featured") || title.contains("appears") { continue }
+            for item in shelf.items where seen.insert(item.id).inserted {
+                switch item.kind {
+                case .album:
+                    var release = item
+                    release.subtitle = [artist, item.subtitle].filter { !$0.isEmpty }.joined(separator: " • ")
+                    page.releases.append(release)
+                case .artist:
+                    page.related.append(item)
+                case .track, .playlist:
+                    break
+                }
+            }
+        }
+        return page
+    }
+
+    /// The year a release line names ("Single • 2025"), if any.
+    static func releaseYear(_ subtitle: String) -> Int? {
+        subtitle.components(separatedBy: " • ").reversed().compactMap { part -> Int? in
+            let text = part.trimmed
+            guard text.count == 4, let year = Int(text), (1900...2100).contains(year) else { return nil }
+            return year
+        }.first
+    }
+}
+
+extension YouTubeMusic {
+    func artistPage(_ browseID: String, artist: String) async throws -> ArtistPage {
+        YouTubeParsing.artistPage(try await musicRequest("browse", ["browseId": browseID]), artist: artist)
+    }
+}

@@ -111,7 +111,7 @@ final class ListeningHistory {
     }
 
     /// The credit up to its first comma or featuring.
-    private static func firstCredit(_ credit: String) -> String? {
+    nonisolated static func firstCredit(_ credit: String) -> String? {
         var first = credit.prefix { $0 != "," }
         for featuring in [" feat. ", " ft. "] {
             if let range = first.range(of: featuring, options: .caseInsensitive) { first = first[..<range.lowerBound] }

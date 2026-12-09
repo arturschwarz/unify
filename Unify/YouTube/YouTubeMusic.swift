@@ -117,6 +117,11 @@ actor YouTubeMusic {
         return YouTubeParsing.mergeVideoUploads(songs: songRows, videos: videos.map(YouTubeParsing.trackRows) ?? [])
     }
 
+    /// The artists credited by the songs a search for [query] finds, with their YouTube Music pages.
+    func searchArtistLinks(_ query: String) async throws -> [YouTubeParsing.ArtistLink] {
+        YouTubeParsing.artistLinks(try await musicRequest("search", ["query": query, "params": Self.songsFilter]))
+    }
+
     func searchSongs(_ query: String) async throws -> [Music] {
         YouTubeParsing.trackRows(try await musicRequest("search", ["query": query, "params": Self.songsFilter]))
     }

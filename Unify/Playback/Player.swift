@@ -3,8 +3,9 @@ import AppKit
 import MediaPlayer
 import Observation
 
-/// How each kind of track becomes audio. Spotify supplies metadata only: its tracks play through
-/// their YouTube Music match. SoundCloud streams are plain MP3 or unencrypted HLS.
+/// How each kind of track becomes audio. A downloaded song plays from its file. Otherwise Spotify
+/// supplies metadata only: its tracks play through their YouTube Music match. SoundCloud streams are
+/// plain MP3 or unencrypted HLS.
 enum PlaybackSource {
     struct Prepared {
         let item: AVPlayerItem
@@ -14,6 +15,10 @@ enum PlaybackSource {
     }
 
     static func prepare(_ music: Music) async throws -> Prepared {
+        // A downloaded song plays from its file, with or without the network.
+        if let local = await Downloads.shared.local(for: music.id) {
+            return Prepared(item: AVPlayerItem(asset: AVURLAsset(url: local.url)), loader: nil, videoID: local.videoID)
+        }
         if music.id.hasPrefix(YouTubeIDs.track) {
             return try await youtube(String(music.id.dropFirst(YouTubeIDs.track.count)))
         }
@@ -36,6 +41,21 @@ enum PlaybackSource {
         _ = try await YouTubeMusic.shared.stream(videoID)
         let (asset, loader) = YouTubeResourceLoader.asset(videoID: videoID)
         return Prepared(item: AVPlayerItem(asset: asset), loader: loader, videoID: videoID)
+    }
+}
+
+/// What was playing when the app last quit: the queue, the song in it and where it stopped. The
+/// next launch shows that song paused there, and Play picks up from that point.
+struct PlaybackResume: Codable, Equatable {
+    var queue: [Music]
+    var index: Int
+    var position: Double
+    var context: Music?
+
+    var current: Music? { queue.indices.contains(index) ? queue[index] : nil }
+
+    static func read(from file: URL) -> PlaybackResume? {
+        AppFiles.read(PlaybackResume.self, from: file).flatMap { $0.current == nil ? nil : $0 }
     }
 }
 
@@ -96,7 +116,8 @@ final class Player {
     @ObservationIgnored private var listened = false
     var volume: Float = UserDefaults.standard.object(forKey: "player.volume") as? Float ?? 0.8 {
         didSet {
-            engine.volume = volume
+            // During a crossfade the fade sets the players' volumes, from this one.
+            if fading == nil { engine.volume = volume }
             UserDefaults.standard.set(volume, forKey: "player.volume")
         }
     }
@@ -109,9 +130,25 @@ final class Player {
     /// Whether Next leads anywhere: to the next track, or back to the first with Repeat All.
     var hasNext: Bool { index.flatMap { repeatMode.following($0, count: queue.count, automatic: false) } != nil }
 
-    @ObservationIgnored let engine = AVPlayer()
+    /// The player of the current track. A crossfade hands the current track to another player, so
+    /// whatever follows the audio asks for this each time rather than keeping it.
+    @ObservationIgnored private(set) var engine = AVPlayer()
     @ObservationIgnored let meter = SignalMeter()
     @ObservationIgnored private var loader: YouTubeResourceLoader?
+    /// The next track, made ready in a player of its own as the current one nears its end.
+    @ObservationIgnored private var standby: (index: Int, music: Music, player: AVPlayer, prepared: PlaybackSource.Prepared)?
+    @ObservationIgnored private var preparing: Task<Void, Never>?
+    /// The next track as last made ready or tried: one that cannot be prepared is not asked for again.
+    @ObservationIgnored private var standbyTried: (index: Int, music: Music)?
+    /// The track fading out under the next one, and what reads its audio.
+    @ObservationIgnored private var fading: (player: AVPlayer, loader: YouTubeResourceLoader?)?
+    @ObservationIgnored private var fade: Task<Void, Never>?
+    /// Where the restored song starts when Play loads it: the point it stopped at when the app quit,
+    /// or wherever the slider was moved to since.
+    @ObservationIgnored private var resumeAt: (index: Int, seconds: Double)?
+    /// Where the last played song is kept between launches; nil under tests.
+    @ObservationIgnored private let resumeFile: URL?
+    @ObservationIgnored private var terminationObserver: NSObjectProtocol?
     @ObservationIgnored private var generation = 0
     /// While a seek is under way, the periodic time still reports the old position; it is ignored
     /// until the seek completes, so the position does not jump back and forth.
@@ -124,19 +161,12 @@ final class Player {
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var artwork: (URL, MPMediaItemArtwork)?
 
-    init() {
+    init(resumeFile: URL? = NSClassFromString("XCTestCase") != nil ? nil
+            : AppFiles.cacheFolder("Playback").appendingPathComponent("last-played.json")) {
+        self.resumeFile = resumeFile
         engine.volume = volume
         engine.automaticallyWaitsToMinimizeStalling = true
-        timeObserver = engine.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
-            MainActor.assumeIsolated { self?.tick(time) }
-        }
-        rateObservation = engine.observe(\.timeControlStatus) { [weak self] player, _ in
-            let status = player.timeControlStatus
-            Task { @MainActor in
-                self?.isPlaying = status != .paused
-                self?.updateNowPlaying()
-            }
-        }
+        attach(engine)
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self, (note.object as? AVPlayerItem) === self.engine.currentItem else { return }
@@ -151,6 +181,86 @@ final class Player {
             }
         }
         setUpRemoteCommands()
+        if let resumeFile {
+            if let saved = PlaybackResume.read(from: resumeFile) { restore(saved) }
+            terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.saveResume() }
+            }
+        }
+    }
+
+    // MARK: Picking up where it stopped
+
+    /// The song playing (or paused) now and where it is, for the next launch; nil with nothing queued.
+    var resumeState: PlaybackResume? {
+        guard let index, queue.indices.contains(index) else { return nil }
+        var seconds = position
+        if engine.currentItem != nil {
+            let now = engine.currentTime().seconds
+            if now.isFinite { seconds = now }
+        } else if let resumeAt, resumeAt.index == index {
+            seconds = resumeAt.seconds
+        }
+        return PlaybackResume(queue: queue, index: index, position: max(0, seconds), context: context)
+    }
+
+    /// Shows [saved]'s song paused where it stopped, without loading it: Play does that. Whatever
+    /// played before stops.
+    func restore(_ saved: PlaybackResume) {
+        guard let music = saved.current else { return }
+        generation += 1
+        seeks += 1
+        seeking = false
+        isLoading = false
+        message = nil
+        videoID = nil
+        hasMusicVideo = false
+        videoChoice = nil
+        listened = false
+        endCrossfade()
+        dropStandby()
+        loader?.cancelAll()
+        loader = nil
+        engine.pause()
+        engine.replaceCurrentItem(with: nil)
+        queue = saved.queue
+        index = saved.index
+        context = saved.context
+        duration = Double(music.durationMs) / 1000
+        position = duration > 0 ? min(saved.position, duration) : saved.position
+        resumeAt = (saved.index, position)
+        updateNowPlaying()
+    }
+
+    /// Keeps the song and where it stopped, or forgets them when nothing is queued.
+    func saveResume() {
+        guard let resumeFile else { return }
+        if let state = resumeState {
+            AppFiles.write(state, to: resumeFile)
+        } else {
+            try? FileManager.default.removeItem(at: resumeFile)
+        }
+    }
+
+    /// Follows [player]'s time and state as those of the current track.
+    private func attach(_ player: AVPlayer) {
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated { self?.tick(time) }
+        }
+        rateObservation = player.observe(\.timeControlStatus) { [weak self] player, _ in
+            let status = player.timeControlStatus
+            Task { @MainActor in
+                guard let self, player === self.engine else { return }
+                self.isPlaying = status != .paused
+                self.updateNowPlaying()
+            }
+        }
+    }
+
+    private func detach(_ player: AVPlayer) {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        rateObservation = nil
     }
 
     // MARK: Controls
@@ -170,7 +280,12 @@ final class Player {
             if let index { load(index) }
             return
         }
-        if engine.timeControlStatus == .paused { engine.play() } else { engine.pause() }
+        if engine.timeControlStatus == .paused {
+            engine.play()
+        } else {
+            endCrossfade()
+            engine.pause()
+        }
     }
 
     func next() {
@@ -207,6 +322,13 @@ final class Player {
     }
 
     func seek(to seconds: Double) {
+        if engine.currentItem == nil, let index, !isLoading {
+            resumeAt = (index, seconds)
+            position = seconds
+            updateNowPlaying()
+            return
+        }
+        endCrossfade()
         seeks += 1
         let attempt = seeks
         seeking = true
@@ -236,8 +358,10 @@ final class Player {
         let attempt = generation
         seeks += 1
         seeking = false
+        let startAt = resumeAt?.index == position ? resumeAt?.seconds : nil
+        resumeAt = nil
         index = position
-        self.position = 0
+        self.position = startAt ?? 0
         duration = Double(queue[position].durationMs) / 1000
         message = nil
         videoID = nil
@@ -245,9 +369,12 @@ final class Player {
         videoChoice = nil
         listened = false
         isLoading = true
+        endCrossfade()
+        dropStandby()
         loader?.cancelAll()
         loader = nil
         engine.replaceCurrentItem(with: nil)
+        engine.volume = volume
         updateNowPlaying()
         let music = queue[position]
         // A YouTube Music track's video is the track itself: known before its audio is, so the
@@ -257,7 +384,7 @@ final class Player {
             do {
                 let prepared = try await PlaybackSource.prepare(music)
                 if let track = try? await prepared.item.asset.loadTracks(withMediaType: .audio).first {
-                    prepared.item.audioMix = meter.audioMix(for: track)
+                    prepared.item.audioMix = AudioTap.audioMix(for: track, meter: meter, equalizer: Equalizer.shared.live)
                 }
                 guard attempt == generation else {
                     prepared.loader?.cancelAll()
@@ -277,6 +404,7 @@ final class Player {
                     }
                 }
                 engine.replaceCurrentItem(with: prepared.item)
+                if let startAt, startAt >= 1 { seek(to: startAt) }
                 engine.play()
                 updateNowPlaying()
             } catch {
@@ -308,6 +436,7 @@ final class Player {
             duration = itemDuration.seconds
         }
         if !seeking { position = time.seconds }
+        considerCrossfade()
         if !listened, engine.timeControlStatus == .playing, position >= Self.listenThreshold(duration: duration), let current {
             listened = true
             onListened?(current, context)
@@ -317,6 +446,133 @@ final class Player {
     /// How far into a track it counts as heard: ten seconds, or half of a very short one.
     nonisolated static func listenThreshold(duration: Double) -> Double {
         duration > 0 ? min(10, duration / 2) : 10
+    }
+
+    // MARK: Crossfade
+
+    /// How many seconds the end of a song and the start of the next overlap, as set in Settings.
+    var crossfadeSeconds: Double { min(max(UserDefaults.standard.double(forKey: Preferences.crossfade), 0), 12) }
+
+    /// Near the end of a song that another follows: the next one is made ready in time, then faded
+    /// in as this one fades out. Not for Repeat One, nor for a song too short to overlap.
+    private func considerCrossfade() {
+        let overlap = crossfadeSeconds
+        guard overlap > 0, fading == nil, !seeking, !isLoading, engine.timeControlStatus == .playing, let index,
+              let following = repeatMode.following(index, count: queue.count, automatic: true), following != index,
+              duration > overlap * 2 + 2 else { return }
+        let remaining = duration - position
+        if remaining <= overlap + 20, standbyTried?.index != following || standbyTried?.music != queue[following] {
+            prepareStandby(following)
+        }
+        if remaining <= overlap, let ready = standby, ready.index == following, ready.music == queue[following],
+           ready.prepared.item.status == .readyToPlay {
+            startCrossfade(ready, over: max(remaining, 0.5))
+        }
+    }
+
+    private func prepareStandby(_ position: Int) {
+        guard preparing == nil else { return }
+        let attempt = generation
+        let music = queue[position]
+        standbyTried = (position, music)
+        preparing = Task { [self] in
+            defer { if attempt == generation { preparing = nil } }
+            guard let prepared = try? await PlaybackSource.prepare(music) else { return }
+            if let track = try? await prepared.item.asset.loadTracks(withMediaType: .audio).first {
+                prepared.item.audioMix = AudioTap.audioMix(for: track, meter: meter, equalizer: Equalizer.shared.live)
+            }
+            guard attempt == generation, queue.indices.contains(position), queue[position] == music else {
+                prepared.loader?.cancelAll()
+                return
+            }
+            releaseStandby()
+            let player = AVPlayer()
+            player.automaticallyWaitsToMinimizeStalling = true
+            player.volume = 0
+            // Given the item now, the player reads ahead while the current song plays on.
+            player.replaceCurrentItem(with: prepared.item)
+            standby = (position, music, player, prepared)
+        }
+    }
+
+    private func dropStandby() {
+        preparing?.cancel()
+        preparing = nil
+        standbyTried = nil
+        releaseStandby()
+    }
+
+    private func releaseStandby() {
+        guard let standby else { return }
+        standby.player.pause()
+        standby.player.replaceCurrentItem(with: nil)
+        standby.prepared.loader?.cancelAll()
+        self.standby = nil
+    }
+
+    /// The next song becomes the current one at once, in its own player, and the two are crossed
+    /// over [seconds] with equal-power curves, so the sum stays as loud as either.
+    private func startCrossfade(_ next: (index: Int, music: Music, player: AVPlayer, prepared: PlaybackSource.Prepared), over seconds: Double) {
+        standby = nil
+        let outgoing = engine
+        detach(outgoing)
+        fading = (outgoing, loader)
+        engine = next.player
+        attach(engine)
+
+        generation += 1
+        let attempt = generation
+        seeks += 1
+        seeking = false
+        index = next.index
+        position = 0
+        duration = Double(next.music.durationMs) / 1000
+        message = nil
+        videoID = nil
+        hasMusicVideo = false
+        videoChoice = nil
+        listened = false
+        isLoading = false
+        loader = next.prepared.loader
+        if let id = next.prepared.videoID ?? (next.music.id.hasPrefix(YouTubeIDs.track) ? String(next.music.id.dropFirst(YouTubeIDs.track.count)) : nil) {
+            learn(videoID: id, attempt: attempt)
+        }
+        statusObservation = next.prepared.item.observe(\.status) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            let reason = item.error?.localizedDescription
+            Task { @MainActor in
+                guard let self, attempt == self.generation else { return }
+                self.message = reason.map { "This track could not be played: \($0)" } ?? "This track could not be played."
+            }
+        }
+        engine.volume = 0
+        engine.play()
+        updateNowPlaying()
+
+        let incoming = engine
+        fade = Task { [self] in
+            let steps = max(Int(seconds * 25), 1)
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: UInt64(seconds / Double(steps) * 1_000_000_000))
+                guard !Task.isCancelled, fading?.player === outgoing else { return }
+                let progress = Double(step) / Double(steps)
+                incoming.volume = volume * Float(sin(progress * .pi / 2))
+                outgoing.volume = volume * Float(cos(progress * .pi / 2))
+            }
+            endCrossfade()
+        }
+    }
+
+    /// Stops the song fading out, if one is, and gives the current one its full volume.
+    private func endCrossfade() {
+        fade?.cancel()
+        fade = nil
+        guard let fading else { return }
+        fading.player.pause()
+        fading.player.replaceCurrentItem(with: nil)
+        fading.loader?.cancelAll()
+        self.fading = nil
+        engine.volume = volume
     }
 
     // MARK: Now Playing
@@ -341,7 +597,7 @@ final class Player {
         center.playbackState = isPlaying ? .playing : .paused
         if let url = music.imageURL, artwork?.0 != url {
             Task {
-                guard let (data, _) = try? await HTTP.session.data(from: url), let image = NSImage(data: data) else { return }
+                guard let image = await ArtworkStore.shared.image(url) else { return }
                 let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 artwork = (url, art)
                 updateNowPlaying()
@@ -352,7 +608,10 @@ final class Player {
     private func setUpRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
-            MainActor.assumeIsolated { self?.engine.play() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.engine.currentItem == nil { self.togglePlayPause() } else { self.engine.play() }
+            }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in

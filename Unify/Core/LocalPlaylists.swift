@@ -19,6 +19,8 @@ struct LocalPlaylist: Codable, Identifiable, Equatable {
 final class LocalPlaylists {
     private(set) var all: [LocalPlaylist]
     @ObservationIgnored private let file: URL
+    /// Told the playlists after every change, once saved.
+    @ObservationIgnored var onSave: (([LocalPlaylist]) -> Void)?
 
     init(file: URL) {
         self.file = file
@@ -78,5 +80,8 @@ final class LocalPlaylists {
         save()
     }
 
-    private func save() { AppFiles.write(all, to: file) }
+    private func save() {
+        AppFiles.write(all, to: file)
+        onSave?(all)
+    }
 }

@@ -1,27 +1,59 @@
 import AppKit
 import SwiftUI
 
-/// A playlist cover: one picture, or four album covers in a grid.
+/// A playlist cover: one picture, or four album covers in a grid. The grid is one picture composed
+/// from the four (see `ArtworkStore`), shared by every view that shows this cover.
 struct CoverArt: View {
     let urls: [URL]
     let size: CGFloat
 
     var body: some View {
         if urls.count >= 4 {
-            let half = size / 2
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    Artwork(url: urls[0], size: half, cornerRadius: 0)
-                    Artwork(url: urls[1], size: half, cornerRadius: 0)
-                }
-                HStack(spacing: 0) {
-                    Artwork(url: urls[2], size: half, cornerRadius: 0)
-                    Artwork(url: urls[3], size: half, cornerRadius: 0)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: Artwork.cornerRadius(for: size)))
+            CompositeArtwork(urls: Array(urls.prefix(4)), size: size)
         } else {
             Artwork(url: urls.first, size: size)
+        }
+    }
+}
+
+private struct CompositeArtwork: View {
+    let urls: [URL]
+    let size: CGFloat
+    @State private var loaded: (urls: [URL], image: NSImage)?
+
+    private var image: NSImage? {
+        if let loaded, loaded.urls == urls { return loaded.image }
+        return ArtworkStore.shared.cachedComposite(urls)
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+            } else {
+                ArtworkPlaceholder(size: size)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: Artwork.cornerRadius(for: size)))
+        .task(id: urls) {
+            // Set even when the store had it already: the store is not observed, so a view drawn before
+            // another view's load finished would otherwise keep its placeholder.
+            let cached = ArtworkStore.shared.cachedComposite(urls)
+            guard let image = cached == nil ? await ArtworkStore.shared.composite(urls) : cached else { return }
+            loaded = (urls, image)
+        }
+    }
+}
+
+/// What stands in for a picture that is not there (yet).
+struct ArtworkPlaceholder: View {
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.quaternary)
+            Image(systemName: "music.note").foregroundStyle(.secondary).font(.system(size: size / 3))
         }
     }
 }
@@ -34,12 +66,7 @@ struct Artwork: View {
     static func cornerRadius(for size: CGFloat) -> CGFloat { max(3, size / 16) }
 
     var body: some View {
-        ArtworkImage(url: url) {
-            ZStack {
-                Rectangle().fill(.quaternary)
-                Image(systemName: "music.note").foregroundStyle(.secondary).font(.system(size: size / 3))
-            }
-        }
+        ArtworkImage(url: url) { ArtworkPlaceholder(size: size) }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius ?? Self.cornerRadius(for: size)))
     }
@@ -56,7 +83,7 @@ struct ArtworkImage<Placeholder: View>: View {
     private var image: NSImage? {
         guard let url else { return nil }
         if let loaded, loaded.url == url { return loaded.image }
-        return ArtworkCache.shared.cached(url)
+        return ArtworkStore.shared.cached(url)
     }
 
     var body: some View {
@@ -68,37 +95,13 @@ struct ArtworkImage<Placeholder: View>: View {
             }
         }
         .task(id: url) {
-            guard let url, ArtworkCache.shared.cached(url) == nil, let image = await ArtworkCache.shared.load(url) else { return }
+            guard let url else { return }
+            // Set even when the store had it already: the store is not observed, so a view drawn before
+            // another view's load finished (the same cover on Home and in the sidebar) would otherwise
+            // keep its placeholder.
+            let cached = ArtworkStore.shared.cached(url)
+            guard let image = cached == nil ? await ArtworkStore.shared.image(url) : cached else { return }
             loaded = (url, image)
         }
-    }
-}
-
-/// Pictures by address, kept in memory while the app runs (the system may evict them under
-/// memory pressure). Requests for an address already on its way share the one download.
-@MainActor
-final class ArtworkCache {
-    static let shared = ArtworkCache()
-    private let images = NSCache<NSURL, NSImage>()
-    private var loading: [URL: Task<NSImage?, Never>] = [:]
-
-    private init() {
-        images.countLimit = 600
-    }
-
-    func cached(_ url: URL) -> NSImage? { images.object(forKey: url as NSURL) }
-
-    func load(_ url: URL) async -> NSImage? {
-        if let image = cached(url) { return image }
-        if let running = loading[url] { return await running.value }
-        let task = Task<NSImage?, Never> {
-            guard let (data, _) = try? await HTTP.session.data(from: url) else { return nil }
-            return NSImage(data: data)
-        }
-        loading[url] = task
-        let image = await task.value
-        loading[url] = nil
-        if let image { images.setObject(image, forKey: url as NSURL) }
-        return image
     }
 }

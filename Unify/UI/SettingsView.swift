@@ -28,6 +28,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Preferences.videoByDefault) private var videoByDefault = false
     @AppStorage(Preferences.appearance) private var appearance = AppearanceMode.system
+    @AppStorage(Preferences.crossfade) private var crossfade = 0.0
     @State private var clearingHistory = false
 
     var body: some View {
@@ -72,8 +73,27 @@ struct SettingsView: View {
             }
             .onChange(of: appearance) { _, mode in mode.apply() }
 
-            SettingsGroup(title: "Playback", footer: "A YouTube Music track with a music video loads it while playing, so the full screen player opens on the video. This uses much more data, even if you never open the player. When off, the button on the cover shows the video.") {
+            SettingsGroup(title: "Playback", footer: "Overlapping fades each song out as the next one fades in, when a song ends by itself. A YouTube Music track with a music video loads it while playing, so the full screen player opens on the video. This uses much more data, even if you never open the player. When off, the button on the cover shows the video.") {
+                SettingsRow(label: "Overlap songs") {
+                    HStack(spacing: 10) {
+                        Slider(value: $crossfade, in: 0...12, step: 1)
+                            .frame(width: 180)
+                            .controlSize(.small)
+                        Text(crossfade == 0 ? "Off" : "\(Int(crossfade)) s")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, alignment: .trailing)
+                    }
+                }
                 SettingsToggle("Show video by default for YouTube Music", isOn: $videoByDefault)
+            }
+
+            SettingsGroup(title: "Equalizer", footer: "Shapes everything Unify plays, at once. SoundCloud tracks streamed over HLS are the exception: macOS lets no app process that stream, so download them to shape them too.") {
+                EqualizerSettingsRows(equalizer: Equalizer.shared)
+            }
+
+            SettingsGroup(title: "Downloads", footer: "Downloaded playlists play without a connection. While you are online they follow their playlist: new songs are fetched, and songs taken out are deleted. Each playlist's page has a download button.") {
+                DownloadSettingsRows()
             }
 
             SettingsGroup(title: "Library", footer: "On your phone, choose “Export as CSV” on a playlist, move the file to this Mac and import it here.") {

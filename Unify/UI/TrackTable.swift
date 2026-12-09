@@ -17,6 +17,8 @@ struct TrackTable: View {
 
     var body: some View {
         let rows = tracks.enumerated().map { Row(id: $0.offset, music: $0.element) }
+        // Read here, so each song that finishes downloading redraws the rows with its mark at once.
+        let downloaded = Downloads.shared.manifest.tracks
         Table(rows, selection: $selection) {
             TableColumn("") { row in
                 if player.current == row.music {
@@ -29,8 +31,11 @@ struct TrackTable: View {
             TableColumn("Title") { row in
                 HStack(spacing: 12) {
                     Artwork(url: row.music.imageURL, size: 44)
-                    Text(row.music.title).lineLimit(1)
-                        .fontWeight(player.current == row.music ? .semibold : .regular)
+                    HStack(spacing: 6) {
+                        Text(row.music.title).lineLimit(1)
+                            .fontWeight(player.current == row.music ? .semibold : .regular)
+                        DownloadedTrackMark(trackID: row.music.id, downloaded: downloaded[row.music.id] != nil)
+                    }
                 }
                 .padding(.vertical, 4)
                 .rowForeground()
@@ -57,7 +62,34 @@ struct TrackTable: View {
         .onChange(of: tracks) { selection.removeAll() }
     }
 
-    /// The speaker by the track that plays: in the theme's lime, or the selected row's text colour.
+    /// A small mark after a song's title when it is on this Mac (it plays from there, wherever it is
+/// listed), or a ring while it is being downloaded. In the theme's lime, or the selected row's text
+/// colour.
+private struct DownloadedTrackMark: View {
+    let trackID: String
+    let downloaded: Bool
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        let downloads = Downloads.shared
+        if downloaded {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.caption)
+                .foregroundStyle(prominence == .increased
+                    ? (Theme.selectionIsLight ? Theme.onAccent : Theme.onSelection)
+                    : Theme.ink)
+                .help("Downloaded: plays from this Mac")
+                .accessibilityLabel("Downloaded")
+        } else if let share = downloads.share(of: trackID) {
+            ProgressRing(fraction: share)
+                .scaleEffect(0.8)
+                .help("Downloading")
+                .accessibilityLabel("Downloading")
+        }
+    }
+}
+
+/// The speaker by the track that plays: in the theme's lime, or the selected row's text colour.
 private struct NowPlayingMark: View {
     let playing: Bool
     @Environment(\.backgroundProminence) private var prominence

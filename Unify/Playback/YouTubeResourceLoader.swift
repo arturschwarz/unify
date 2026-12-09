@@ -101,6 +101,33 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         }
     }
 
+    /// Reads the whole audio file into [file], in the same bounded ranges and with the same fallback
+    /// to another client as playback, header corrections included. [progress] gets the share done.
+    func download(to file: URL, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
+        let (stream, total, patches) = try await resolved()
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        var offset: Int64 = 0
+        var current = stream
+        var attempts = 0
+        while offset < total {
+            try Task.checkCancellation()
+            let last = min(offset + Self.rangeBytes, total) - 1
+            do {
+                let chunk = try await fetch(current, from: offset, through: last)
+                if chunk.isEmpty { throw YouTubeFailure(message: "The audio ended early.") }
+                try handle.write(contentsOf: FragmentedMP4.apply(patches, to: chunk, at: offset))
+                offset += Int64(chunk.count)
+                progress(Double(offset) / Double(total))
+            } catch let failure as HTTPFailure where failure.status.map(Self.refused.contains) == true {
+                attempts += 1
+                if attempts >= 3 { throw failure }
+                current = try await replace(current)
+            }
+        }
+    }
+
     /// The stream, its total length and the corrections to its header, resolved once per item.
     private func resolved() async throws -> (YouTubeStream, Int64, [FragmentedMP4.Patch]) {
         if let known = lock.locked({ self.stream.map { ($0, self.total, self.patches) } }) { return known }

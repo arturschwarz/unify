@@ -132,9 +132,12 @@ final class AppModel {
     private(set) var youtubeAccount: YouTubeAccountInfo?
     private(set) var soundCloudAccount: SoundCloudAccountInfo?
 
-    private(set) var spotifyPlaylists: [Music] = []
-    private(set) var youtubePlaylists: [Music] = []
-    private(set) var soundCloudPlaylists: [Music] = []
+    /// The accounts' playlists, kept between launches: the sidebar shows them at once, and without
+    /// the network, so downloaded ones can be opened offline.
+    private(set) var spotifyPlaylists: [Music] = [] { didSet { saveLibrary() } }
+    private(set) var youtubePlaylists: [Music] = [] { didSet { saveLibrary() } }
+    private(set) var soundCloudPlaylists: [Music] = [] { didSet { saveLibrary() } }
+    @ObservationIgnored private let libraryFile: URL
     private(set) var libraryErrors: [MusicSource: String] = [:]
     /// Covers built from the tracks of playlists that have no picture, by playlist id. Kept between
     /// launches (they are public image addresses), so the sidebar shows them before they are refreshed.
@@ -168,9 +171,40 @@ final class AppModel {
     var playlistToRename: Music?
     var notice: Notice?
 
-    init(history: ListeningHistory? = nil, local: LocalPlaylists? = nil) {
+    init(history: ListeningHistory? = nil, local: LocalPlaylists? = nil, library: URL? = nil) {
         self.history = history ?? ListeningHistory(file: AppFiles.url("listening-history.json"))
         self.local = local ?? LocalPlaylists(file: AppFiles.url("playlists.json"))
+        // Tests never read or replace the library kept for the app.
+        libraryFile = library ?? (NSClassFromString("XCTestCase") != nil
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("unify-library-\(UUID().uuidString).json")
+            : AppFiles.url("library.json"))
+        if let saved = AppFiles.read(LibrarySnapshot.self, from: libraryFile) {
+            spotifyPlaylists = saved.spotify
+            youtubePlaylists = saved.youtubeMusic
+            soundCloudPlaylists = saved.soundCloud
+        }
+        home.taste = { [unowned self] in self.tasteArtists() }
+        // A downloaded local playlist follows its playlist: new songs are fetched, removed ones let go.
+        self.local.onSave = { playlists in
+            for collection in Downloads.shared.collections where collection.id.hasPrefix(LocalIDs.playlist) {
+                if let playlist = playlists.first(where: { $0.id == collection.id }) {
+                    Downloads.shared.update(playlist.music, tracks: playlist.tracks)
+                } else {
+                    Downloads.shared.remove(collection.id)
+                }
+            }
+        }
+    }
+
+    private struct LibrarySnapshot: Codable {
+        var spotify: [Music]
+        var youtubeMusic: [Music]
+        var soundCloud: [Music]
+    }
+
+    private func saveLibrary() {
+        AppFiles.write(LibrarySnapshot(spotify: spotifyPlaylists, youtubeMusic: youtubePlaylists, soundCloud: soundCloudPlaylists),
+                       to: libraryFile)
     }
 
     func start() async {
@@ -296,13 +330,55 @@ final class AppModel {
         let load = Task { try await fetchList(item) }
         trackLoads[key] = load
         defer { if trackLoads[key] == load { trackLoads[key] = nil } }
-        let list = try await load.value
+        let list: TrackList
+        do {
+            list = try await load.value
+        } catch {
+            // Without the network a downloaded list still opens, with its songs as last seen.
+            if let kept = Downloads.shared.collections.first(where: { $0.id == key }) { return TrackList(tracks: kept.tracks) }
+            throw error
+        }
         // A sign-out meanwhile dropped the request: its answer is not kept.
         if trackLoads[key] == load {
             trackCache[key] = list
             if case .playlist(let playlist) = item { rememberCover(playlist, tracks: list.tracks) }
+            if let context = context(for: item) { Downloads.shared.update(context, tracks: list.tracks) }
         }
         return list
+    }
+
+    /// The listener's artists, from what they played and from the songs in their playlists and likes
+    /// known on this Mac (local playlists, downloads and the lists opened this session).
+    func tasteArtists() -> [TasteArtist] {
+        let library = local.all.flatMap(\.tracks) + Downloads.shared.collections.flatMap(\.tracks) + trackCache.values.flatMap(\.tracks)
+        return NewMusicPicks.taste(plays: history.plays, library: library)
+    }
+
+    // MARK: Downloads
+
+    /// Whether [item]'s songs can be kept on this Mac: playlists and lists of likes.
+    func canDownload(_ item: SidebarItem) -> Bool {
+        switch item {
+        case .spotifyLiked, .soundCloudLikes, .playlist: true
+        case .home, .search, .settings, .accounts, .artist: false
+        }
+    }
+
+    /// Keeps [item]'s songs on this Mac, reading the list first when it is not known yet.
+    func download(_ item: SidebarItem) async {
+        guard canDownload(item), var context = context(for: item) else { return }
+        do {
+            let list = try await trackList(for: item)
+            if let playlist = local.playlist(context.id) { context = playlist.music }
+            Downloads.shared.keep(context, tracks: list.tracks)
+        } catch {
+            notice = Notice(title: "Download Failed", message: error.localizedDescription)
+        }
+    }
+
+    func removeDownload(_ item: SidebarItem) {
+        guard let key = cacheKey(item) else { return }
+        Downloads.shared.remove(key)
     }
 
     private func fetchList(_ item: SidebarItem) async throws -> TrackList {
@@ -332,7 +408,8 @@ final class AppModel {
         }
     }
 
-    private func cacheKey(_ item: SidebarItem) -> String? {
+    /// The key a list is cached and downloaded under.
+    func cacheKey(_ item: SidebarItem) -> String? {
         switch item {
         case .spotifyLiked: SpotifyCollectionIDs.liked
         case .soundCloudLikes: SoundCloudIDs.likes

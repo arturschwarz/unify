@@ -80,9 +80,10 @@ final class MusicVideo {
     @ObservationIgnored private var unavailable = Set<String>()
     @ObservationIgnored private var following: Task<Void, Never>?
 
-    /// Keeps the picture of [videoID] (nil for none) with [audio], in place of whatever was followed
-    /// before. Asking again for the same video changes nothing.
-    func follow(_ videoID: String?, audio: AVPlayer, visible: @escaping @MainActor () -> Bool) {
+    /// Keeps the picture of [videoID] (nil for none) with the player [audio] gives, in place of
+    /// whatever was followed before. Asking again for the same video changes nothing. The player is
+    /// asked for each time: a crossfade moves the current track to another one.
+    func follow(_ videoID: String?, audio: @escaping @MainActor () -> AVPlayer, visible: @escaping @MainActor () -> Bool) {
         guard videoID != followed else { return }
         followed = videoID
         following?.cancel()
@@ -100,7 +101,7 @@ final class MusicVideo {
     /// Shows the music video of [videoID], if it has one, in step with [audio] until the task is
     /// cancelled or another call takes over. [visible] says whether the app can be seen; unseen,
     /// the picture is paused.
-    func show(_ videoID: String?, following audio: AVPlayer, visible: @escaping @MainActor () -> Bool = { true }) async {
+    func show(_ videoID: String?, following audio: @escaping @MainActor () -> AVPlayer, visible: @escaping @MainActor () -> Bool = { true }) async {
         generation += 1
         let attempt = generation
         stopPicture()
@@ -129,7 +130,7 @@ final class MusicVideo {
                 self.playlist = playlist
                 engine.replaceCurrentItem(with: item)
                 while !Task.isCancelled, attempt == generation, item.status != .failed {
-                    if item.status == .readyToPlay { step(item, audio, visible: visible()) }
+                    if item.status == .readyToPlay { step(item, audio(), visible: visible()) }
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
                 guard attempt == generation, !Task.isCancelled else { break }

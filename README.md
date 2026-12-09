@@ -22,8 +22,13 @@ refresh the library), and:
 - **Header:** the window buttons, search and the account button stay on top of every page, the full
   screen player included. The account button (or ⌘,) opens Settings, which leads to Account Settings.
 - **Home:** lists to jump back into, recently played, Spotify's mixes made for you, your top artists
-  and most played playlists, and YouTube Music's new releases and suggestions (personal when signed
+  and most played playlists, new music for you, and YouTube Music's suggestions (personal when signed
   in to Google). The rankings come from a listening history kept on this Mac only.
+- **New music for you:** this year's and last year's releases of the artists you play and keep (a
+  play weighs three songs kept in a playlist or among likes), then of the artists their YouTube
+  Music pages relate most often, the nearest sign of genre YouTube gives, and the new releases
+  everyone sees only where they credit one of those artists. With nothing new from anyone you like,
+  Home shows YouTube Music's own new releases.
 - **Playlists:** double-click one in the sidebar to play it. Sort it by playlist order, recently
   added or reverse order; the choice is remembered per list. "Recently added" uses the add dates of
   Spotify and of SoundCloud likes. YouTube Music, SoundCloud playlists and imported ones give none,
@@ -40,21 +45,43 @@ refresh the library), and:
   cover back. It reads the file as a playlist of the byte ranges in its segment index: given the
   file itself, AVPlayer reads through all of it before showing a frame.
 
-Not ported yet: playlist writes, likes, album and artist pages, lyrics, downloads, the equalizer,
-Discord, Android Auto, add-ons and playlist export.
+- **Picking up where you stopped:** on quitting, the song playing (or paused), where it stopped and
+  the rest of its queue are kept in `~/Library/Caches/in.unify.mac/Playback`. The next launch shows
+  that song paused at that point; Play (or the play key) loads it and starts there, or wherever the
+  slider was moved to first.
+- **Equalizer** (Settings): ten bands an octave apart from 32 Hz to 16 kHz, with presets. It runs in
+  the audio tap of every item AVPlayer plays, with as much headroom as the largest boost so nothing
+  clips. AVFoundation runs no tap on HLS, so SoundCloud tracks streamed that way are not shaped;
+  downloaded ones are.
+- **Overlap songs** (Settings): up to 12 seconds. The next song is made ready in a second player 20
+  seconds before the end, and the two cross with equal-power curves. A seek, a pause or a skip ends
+  the fade. Not with Repeat One.
+- **Downloads:** the download button on a playlist's or a list of likes' page keeps its songs in
+  Application Support, two at a time: YouTube Music tracks (and Spotify tracks, through their match)
+  read as playback reads them, SoundCloud MP3 files copied and HLS joined into one file. Downloaded
+  songs play from their files. A downloaded list follows its playlist while online (new songs are
+  fetched, removed ones deleted), and the sidebar's playlists are kept between launches, so
+  downloaded ones open without a connection. Settings shows the room they take.
+- **Cover art:** kept on disk by its content (the hash of its bytes), so a picture reached through
+  several addresses is stored once and covers show at once after a restart, and offline. Decoded
+  pictures are shared in memory by every view, and a four-picture cover is composed once from its
+  parts.
+
+Not ported yet: playlist writes, likes, album and artist pages, lyrics, Discord, Android Auto,
+add-ons and playlist export.
 
 ## Layout
 
 ```
 Unify/Core        Protobuf reader/writer, JSON helpers, HTTP, keychain, the Music model, sorting,
-                 CSV import, local playlists, listening history
+                 CSV import, local playlists, listening history, the cover art store
 Unify/Spotify     ClientToken, Hashcash, Login5, spclient requests and decoders
 Unify/YouTube     InnerTube clients, catalogue, Home and new releases, stream resolution, decipher
                  (JavaScriptCore), yt-dlp's solver (Solver/), BotGuard proof-of-origin tokens (web
                  view), account, TrackMatcher
 Unify/SoundCloud  api-v2 client, session renewal, parsers
-Unify/Playback    AVPlayer queue, the YouTube resource loader, the music video follower, the audio-tap
-                 signal meter
+Unify/Playback    AVPlayer queue and crossfade, the YouTube resource loader, the music video follower,
+                 the audio tap (equalizer and signal meter), downloads
 Unify/UI          SwiftUI views and the web sign-in sheet
 UnifyTests        Unit tests with doubles, and opt-in live tests
 scripts          potoken-check: the token web page against a stand-in for BotGuard
@@ -121,7 +148,10 @@ it lets Unify read the keychain.
 The suites keep three things apart:
 
 - **Contracts checked with doubles** (`SpotifyTests`, `YouTubeSoundCloudTests`, `LibraryTests`,
-  `HomeAndVideoTests`, `PoTokenTests`, `AccountPlaybackTests`). These use hand-built Protobuf, JSON and CSV and no network.
+  `HomeAndVideoTests`, `PoTokenTests`, `AccountPlaybackTests`, `ArtworkStoreTests`, `EqualizerTests`,
+  `DownloadsTests`, `NewMusicTests`). These use hand-built Protobuf, JSON and CSV and no network.
+  The equalizer's filters are measured on sine waves; `DownloadsTests` also plays two AAC files made
+  in the test as downloads, and measures the decoded signal after a seek and across the transition.
   The token web page has its own check with a stand-in for BotGuard, also without network (the test
   runner cannot host a web view); the command is at the top of `scripts/potoken-check/main.swift`.
 
@@ -149,6 +179,14 @@ The suites keep three things apart:
     (within 0.2 s) at the start, after a seek, after a pause and in the next track, with the audio's
     decoded signal measured as above.
   - **Home:** the anonymous Home page and new releases, and a new album opened as a playlist.
+  - **Equalizer:** a YouTube Music track with a preset on, its signal measured after the equalizer,
+    from the start and after a seek.
+  - **Overlap:** with 4 s of overlap the next song takes over about 4 s before the first one's end,
+    with sound while both play and after the first has faded out.
+  - **Downloads:** a YouTube Music track and a SoundCloud HLS track are downloaded; each file is as
+    long as its song and plays from disk with sound, from the start and after a seek.
+  - **New music:** artists' pages are found by name and give dated releases and related artists, and
+    a release opens as its songs.
 
 - **Live with an account:** nothing in this category has been run yet. These parts are still
   unverified against the real services: the Spotify sign-in and library reads (including the

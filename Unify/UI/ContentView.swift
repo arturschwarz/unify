@@ -405,9 +405,11 @@ struct SidebarView: View {
         interactiveRow(item) {
             HStack {
                 SidebarRow(title: title, icon: icon)
+                Spacer(minLength: 4)
                 if model.startingPlayback == item {
-                    Spacer(minLength: 4)
                     ProgressView().controlSize(.small)
+                } else if let key = model.cacheKey(item) {
+                    DownloadMark(key: key)
                 }
             }
         }
@@ -771,6 +773,9 @@ struct CollectionView: View {
             .help("Sort: \(order.label)")
             .accessibilityLabel("Sort")
             .accessibilityValue(order.label)
+            if model.canDownload(item) {
+                DownloadButton(item: item, title: title)
+            }
             if let local {
                 Button(action: startRenaming) {
                     Image(systemName: "pencil")
