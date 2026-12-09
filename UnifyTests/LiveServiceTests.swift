@@ -57,6 +57,34 @@ final class LiveServiceTests: XCTestCase {
         player.togglePlayPause()
     }
 
+    /// Repeat One plays the same item again from its start when it ends, without loading it anew; Repeat
+    /// All goes from the last track back to the first. Both must give sound, not just a moving position.
+    func testRepeatOneAndRepeatAllKeepTheSoundGoing() async throws {
+        let found = try await YouTubeMusic.shared.search("Daft Punk Get Lucky")
+        let tracks = Array(found.filter { $0.durationMs > 90_000 }.prefix(2))
+        XCTAssertEqual(tracks.count, 2, "two long enough tracks to play")
+        let player = Player.shared
+        let mode = player.repeatMode
+        defer { player.repeatMode = mode }
+        player.volume = 0
+
+        player.repeatMode = .one
+        player.play(tracks, startAt: 0)
+        try await waitForPlayback(player, track: tracks[0])
+        player.seek(to: player.duration - 4)
+        try await waitForRestart(player, of: tracks[0])
+        try await assertSound(player, label: "Repeat One, after the song started over")
+        XCTAssertEqual(player.current, tracks[0], "still the same song")
+
+        player.repeatMode = .all
+        player.jump(to: 1)
+        try await waitForPlayback(player, track: tracks[1])
+        player.seek(to: player.duration - 4)
+        try await waitForPlayback(player, track: tracks[0], timeout: 20)
+        try await assertSound(player, label: "Repeat All, after the last song handed over to the first")
+        player.togglePlayPause()
+    }
+
     /// SoundCloud serves HLS only, and AVFoundation runs no audio tap on HLS items. So this checks the
     /// player reaches playback and moves past a seek, and separately decodes the HLS segment at the
     /// seek point. The player's rendered output is not measured here.
@@ -285,6 +313,20 @@ final class LiveServiceTests: XCTestCase {
             try await Task.sleep(nanoseconds: 200_000_000)
         }
         XCTFail("\(track.title) did not start within \(Int(timeout)) s")
+        throw CancellationError()
+    }
+
+    /// Waits for `track` to run to its end and play again from its start.
+    private func waitForRestart(_ player: Player, of track: Music, timeout: TimeInterval = 20) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        var reachedEnd = false
+        while Date() < deadline {
+            if player.position > player.duration - 2 { reachedEnd = true }
+            if reachedEnd, player.current == track, player.isPlaying, player.position > 0.5, player.position < 5 { return }
+            if let message = player.message { XCTFail("\(track.title): \(message)"); throw CancellationError() }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTFail("\(track.title) did not start over within \(Int(timeout)) s")
         throw CancellationError()
     }
 

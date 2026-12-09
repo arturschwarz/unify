@@ -39,6 +39,35 @@ enum PlaybackSource {
     }
 }
 
+/// What happens at the end of a track, and of the queue.
+enum RepeatMode: String, CaseIterable {
+    /// The queue plays once and stops after its last track.
+    case off
+    /// After the last track the queue starts again from the first.
+    case all
+    /// The current track plays again each time it ends.
+    case one
+
+    /// The mode the repeat button turns to next: off, the whole list, one song, off again.
+    var cycled: RepeatMode {
+        switch self {
+        case .off: .all
+        case .all: .one
+        case .one: .off
+        }
+    }
+
+    /// The place in a queue of `count` tracks that follows `index`: when a track ends by itself
+    /// (`automatic`), or when Next is chosen. Nil when nothing follows. Repeat One holds a track only
+    /// as it ends; Next still moves on.
+    func following(_ index: Int, count: Int, automatic: Bool) -> Int? {
+        guard count > 0 else { return nil }
+        if automatic, self == .one { return index }
+        if index + 1 < count { return index + 1 }
+        return self == .all ? 0 : nil
+    }
+}
+
 /// The queue and the AVPlayer that plays it, with the system's Now Playing and media keys.
 @MainActor
 @Observable
@@ -72,8 +101,13 @@ final class Player {
         }
     }
 
+    var repeatMode = RepeatMode(rawValue: UserDefaults.standard.string(forKey: "player.repeat") ?? "") ?? .off {
+        didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat") }
+    }
+
     var current: Music? { index.flatMap { queue.indices.contains($0) ? queue[$0] : nil } }
-    var hasNext: Bool { index.map { $0 + 1 < queue.count } ?? false }
+    /// Whether Next leads anywhere: to the next track, or back to the first with Repeat All.
+    var hasNext: Bool { index.flatMap { repeatMode.following($0, count: queue.count, automatic: false) } != nil }
 
     @ObservationIgnored let engine = AVPlayer()
     @ObservationIgnored let meter = SignalMeter()
@@ -106,7 +140,7 @@ final class Player {
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self, (note.object as? AVPlayerItem) === self.engine.currentItem else { return }
-                if self.hasNext { self.next() } else { self.isPlaying = false }
+                self.trackEnded()
             }
         }
         failureObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
@@ -140,8 +174,26 @@ final class Player {
     }
 
     func next() {
-        guard let index, index + 1 < queue.count else { return }
-        load(index + 1)
+        guard let index, let following = repeatMode.following(index, count: queue.count, automatic: false) else { return }
+        load(following)
+    }
+
+    func cycleRepeat() { repeatMode = repeatMode.cycled }
+
+    /// The track played to its end: the next one starts, the same one again, or playback stops.
+    private func trackEnded() {
+        guard let index, let following = repeatMode.following(index, count: queue.count, automatic: true) else {
+            isPlaying = false
+            return
+        }
+        if following == index {
+            // The same item plays again from its start, without loading it anew; it counts as heard again.
+            listened = false
+            seek(to: 0)
+            engine.play()
+        } else {
+            load(following)
+        }
     }
 
     /// Past the first three seconds, back to the start of the song; otherwise the song before.
@@ -233,7 +285,8 @@ final class Player {
                 message = error.localizedDescription
                 // An unplayable track is skipped, as a playlist would be in the Android app. Not when YouTube refuses
                 // this connection: the next tracks would be refused too, each at the cost of more requests.
-                if hasNext, (error as? YouTubeFailure)?.status != YouTubeFailure.botCheck {
+                // Only forward: with Repeat All, a queue of tracks that all fail would go round for ever.
+                if position + 1 < queue.count, (error as? YouTubeFailure)?.status != YouTubeFailure.botCheck {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     if attempt == generation { next() }
                 }

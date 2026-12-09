@@ -54,22 +54,15 @@ struct TrackTable: View {
         .onChange(of: tracks) { selection.removeAll() }
     }
 
-    /// Adding the chosen songs to a playlist on this Mac, or taking them out of one.
+    /// Adding the chosen songs to a playlist on this Mac (chosen in a sheet), or taking them out of the
+    /// local playlist this page shows.
     @ViewBuilder
     private func playlistActions(_ ids: Set<Int>) -> some View {
         let chosen = ids.sorted().filter(tracks.indices.contains).map { tracks[$0] }
-        if !model.local.all.isEmpty { Divider() }
-        ForEach(model.local.all) { playlist in
-            if context?.id == playlist.id {
-                Button("Remove from \(playlist.name)", role: .destructive) { model.removeRows(ids, of: tracks, from: playlist.id) }
-            } else {
-                if !chosen.allSatisfy(playlist.contains) {
-                    Button("Add to \(playlist.name)") { model.local.add(chosen, to: playlist.id) }
-                }
-                if chosen.contains(where: playlist.contains) {
-                    Button("Remove from \(playlist.name)", role: .destructive) { model.local.remove(chosen, from: playlist.id) }
-                }
-            }
+        Divider()
+        Button("Add to Playlist…") { model.addingToPlaylist = PlaylistAddition(tracks: chosen) }
+        if let context, model.local.playlist(context.id) != nil {
+            Button("Remove from \(context.title)", role: .destructive) { model.removeRows(ids, of: tracks, from: context.id) }
         }
     }
 }

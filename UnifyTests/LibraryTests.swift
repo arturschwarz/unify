@@ -98,6 +98,26 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(page, .playlist(model.local.playlist(id)!.music), "still the same page with another song count")
     }
 
+    func testANewPlaylistStartsEmptyAndOpens() {
+        let model = model()
+        let named = model.createLocalPlaylist(named: "  Road Trip ")
+        XCTAssertEqual(named.name, "Road Trip")
+        XCTAssertEqual(named.tracks, [])
+        XCTAssertEqual(model.selection, .playlist(named.music))
+        XCTAssertEqual(model.createLocalPlaylist(named: " ").name, "New Playlist")
+        XCTAssertEqual(model.local.all.map(\.name), ["Road Trip", "New Playlist"])
+    }
+
+    func testANewPlaylistCanStartWithSongsWithoutOpening() {
+        let model = model()
+        let before = model.selection
+        let songs = [track("ytm:track:a"), track("ytm:track:b"), track("ytm:track:a")]
+        let made = model.createLocalPlaylist(named: "Mix", tracks: songs, opening: false)
+        XCTAssertEqual(made.tracks.map(\.id), ["ytm:track:a", "ytm:track:b"], "each song once")
+        XCTAssertEqual(model.local.playlist(made.id)?.tracks.map(\.id), ["ytm:track:a", "ytm:track:b"])
+        XCTAssertEqual(model.selection, before, "the page shown stays")
+    }
+
     func testAnUnreadableFileIsKeptAside() throws {
         let file = folder.appendingPathComponent("playlists.json")
         try Data("not json".utf8).write(to: file)
@@ -282,5 +302,28 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(HomePicks.greeting(hour: 8), "Good Morning")
         XCTAssertEqual(HomePicks.greeting(hour: 13), "Good Afternoon")
         XCTAssertEqual(HomePicks.greeting(hour: 2), "Good Evening")
+    }
+
+    // MARK: Sidebar sections
+
+    func testSidebarOrderKeepsEverySectionOnce() {
+        XCTAssertEqual(SidebarSection.arranged(from: []), SidebarSection.allCases)
+        XCTAssertEqual(SidebarSection.arranged(from: ["local", "bogus", "local", "spotify"]),
+                       [.local, .spotify, .youtubeMusic, .soundCloud])
+    }
+
+    func testSidebarMoveSkipsHiddenSections() {
+        let order: [SidebarSection] = [.spotify, .youtubeMusic, .soundCloud, .local]
+        let shown: Set<SidebarSection> = [.spotify, .soundCloud, .local]
+        XCTAssertEqual(SidebarSection.moving(.soundCloud, by: .up, in: order, shown: shown),
+                       [.soundCloud, .youtubeMusic, .spotify, .local])
+        XCTAssertEqual(SidebarSection.moving(.spotify, by: .up, in: order, shown: shown), order, "already first")
+        XCTAssertEqual(SidebarSection.moving(.local, by: .down, in: order, shown: shown), order, "already last")
+        XCTAssertEqual(SidebarSection.moving(.local, to: .up, in: order), [.local, .spotify, .youtubeMusic, .soundCloud])
+        XCTAssertEqual(SidebarSection.placing(.local, at: 0, in: order, shown: shown), [.local, .spotify, .youtubeMusic, .soundCloud])
+        XCTAssertEqual(SidebarSection.placing(.spotify, at: 1, in: order, shown: shown), [.youtubeMusic, .soundCloud, .spotify, .local],
+                       "second among the shown, after SoundCloud; the hidden YouTube Music keeps its place")
+        XCTAssertEqual(SidebarSection.placing(.spotify, at: 9, in: order, shown: shown), [.youtubeMusic, .soundCloud, .local, .spotify])
+        XCTAssertEqual(SidebarSection.moving(.spotify, to: .down, in: order), [.youtubeMusic, .soundCloud, .local, .spotify])
     }
 }

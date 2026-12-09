@@ -1,6 +1,19 @@
 import SwiftUI
 
-/// The search field in the middle of the window's header, on every page.
+/// The height of the header's search field and account button, which sit side by side.
+let headerControlHeight: CGFloat = 34
+
+/// The header's controls on the right, on every page: the search field, then the account button.
+struct HeaderControls: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            HeaderSearchField()
+            AccountButton()
+        }
+    }
+}
+
+/// The search field in the window's header.
 struct HeaderSearchField: View {
     @Environment(AppModel.self) private var model
 
@@ -23,9 +36,8 @@ struct HeaderSearchField: View {
                 .help("Clear")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(width: 360)
+        .padding(.horizontal, 12)
+        .frame(width: 360, height: headerControlHeight)
         .background(.quaternary, in: Capsule())
         .onChange(of: model.searchQuery) { _, query in
             if !query.trimmed.isEmpty { model.open(.search) }
@@ -39,7 +51,7 @@ struct AccountButton: View {
 
     var body: some View {
         Button { model.open(.settings) } label: {
-            AccountAvatar(size: 26)
+            AccountAvatar(size: headerControlHeight)
         }
         .buttonStyle(.plain)
         .help(model.spotifyProfile?.displayName.map { "Settings – \($0)" } ?? "Settings")

@@ -1,6 +1,13 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Observation
+
+/// Songs on their way to a local playlist, while the playlist is chosen.
+struct PlaylistAddition: Identifiable {
+    let id = UUID()
+    let tracks: [Music]
+}
 
 enum SidebarItem: Hashable {
     case home
@@ -84,6 +91,31 @@ final class AppModel {
         }
     }
 
+    /// Whether the music video fills the screen, with its own controls over it.
+    private(set) var videoFullScreen = false
+    /// Whether the window went into full screen for the video, so leaving it ends that too.
+    @ObservationIgnored private var windowWentFullScreen = false
+
+    func setVideoFullScreen(_ on: Bool) {
+        guard on != videoFullScreen else { return }
+        let window = NSApp.keyWindow ?? NSApp.mainWindow
+        if on {
+            let already = window?.styleMask.contains(.fullScreen) ?? true
+            windowWentFullScreen = !already
+            if !already { window?.toggleFullScreen(nil) }
+        } else if windowWentFullScreen {
+            windowWentFullScreen = false
+            if window?.styleMask.contains(.fullScreen) == true { window?.toggleFullScreen(nil) }
+        }
+        withAnimation(.easeInOut(duration: 0.25)) { videoFullScreen = on }
+    }
+
+    /// The window left full screen by other means (its green button, a gesture): the video leaves it too.
+    func windowLeftFullScreen() {
+        windowWentFullScreen = false
+        if videoFullScreen { withAnimation(.easeInOut(duration: 0.25)) { videoFullScreen = false } }
+    }
+
     /// Shows [item], leaving the large player if it is open.
     func open(_ item: SidebarItem) {
         if nowPlayingShown { setNowPlaying(false) }
@@ -119,11 +151,17 @@ final class AppModel {
     let local: LocalPlaylists
     let home = HomeFeed()
     private(set) var sortOrders = UserDefaults.standard.dictionary(forKey: Preferences.sortOrders) as? [String: String] ?? [:]
+    private(set) var sidebarSections = SidebarSection.arranged(
+        from: UserDefaults.standard.stringArray(forKey: Preferences.sidebarSections) ?? [])
     /// The collection a double-click is reading before it plays.
     private(set) var startingPlayback: SidebarItem?
     @ObservationIgnored private var playRequest = 0
     /// Whether the file chooser for CSV playlists is open.
     var importingPlaylist = false
+    /// Whether the name of a new local playlist is being asked for.
+    var creatingPlaylist = false
+    /// Songs whose playlist is being chosen.
+    var addingToPlaylist: PlaylistAddition?
     /// An imported playlist whose removal is being confirmed.
     var playlistToRemove: Music?
     var notice: Notice?
@@ -313,6 +351,34 @@ final class AppModel {
         UserDefaults.standard.set(sortOrders, forKey: Preferences.sortOrders)
     }
 
+    /// The sections the sidebar shows: those of the accounts signed in, and the playlists on this Mac.
+    var shownSidebarSections: Set<SidebarSection> {
+        var shown: Set<SidebarSection> = [.local]
+        if spotifyUser != nil { shown.insert(.spotify) }
+        if youtubeAccount != nil { shown.insert(.youtubeMusic) }
+        if soundCloudAccount != nil { shown.insert(.soundCloud) }
+        return shown
+    }
+
+    func moveSidebarSection(_ section: SidebarSection, by direction: SidebarSection.Direction) {
+        setSidebarSections(SidebarSection.moving(section, by: direction, in: sidebarSections, shown: shownSidebarSections))
+    }
+
+    func moveSidebarSection(_ section: SidebarSection, to edge: SidebarSection.Direction) {
+        setSidebarSections(SidebarSection.moving(section, to: edge, in: sidebarSections))
+    }
+
+    func resetSidebarSections() { setSidebarSections(SidebarSection.allCases) }
+
+    func setSidebarSections(_ order: [SidebarSection]) {
+        sidebarSections = order
+        if order == SidebarSection.allCases {
+            UserDefaults.standard.removeObject(forKey: Preferences.sidebarSections)
+        } else {
+            UserDefaults.standard.set(order.map(\.rawValue), forKey: Preferences.sidebarSections)
+        }
+    }
+
     /// What the listening history notes a song as played from.
     func context(for item: SidebarItem) -> Music? {
         switch item {
@@ -367,7 +433,19 @@ final class AppModel {
         }
     }
 
-    // MARK: Imported playlists
+    // MARK: Local playlists
+
+    /// Makes a local playlist of [tracks] (none by default) and opens it unless told not to. A blank
+    /// name becomes "New Playlist".
+    @discardableResult
+    func createLocalPlaylist(named name: String, tracks: [Music] = [], opening: Bool = true) -> LocalPlaylist {
+        let name = name.trimmed
+        let playlist = local.add(name: name.isEmpty ? "New Playlist" : name, tracks: [])
+        local.add(tracks, to: playlist.id)
+        let made = local.playlist(playlist.id) ?? playlist
+        if opening { open(.playlist(made.music)) }
+        return made
+    }
 
     /// Adds the playlists of CSV files exported by the Android app, and opens the first.
     func importPlaylists(from files: [URL]) {

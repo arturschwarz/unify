@@ -31,6 +31,10 @@ enum Preferences {
     /// Whether YouTube Music tracks show their music video by default, loaded as they play.
     static let videoByDefault = "player.videoByDefault"
     static let sortOrders = "library.sortOrders"
+    /// The order of the sidebar's sections, as the names of `SidebarSection`.
+    static let sidebarSections = "sidebar.sections"
+    /// The sidebar's width in points, as last left by the user.
+    static let sidebarWidth = "sidebar.width"
     /// Whether a refused stream is asked again with proof-of-origin tokens. Off: against a flagged
     /// connection it did not lift YouTube's bot check, and each try costs more requests.
     static let poTokens = "youtube.poTokens"

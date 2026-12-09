@@ -12,16 +12,12 @@ struct AccountsView: View {
     }
 
     private var form: some View {
-        Form {
-            Section {
+        SettingsPage {
+            SettingsGroup(title: "Spotify", footer: "Opens a Spotify-linked Google sign-in in a browser window. Your library, playlists and search; every track plays through its YouTube Music match.") {
                 SpotifyAccountSection()
-            } header: {
-                Text("Spotify")
-            } footer: {
-                Text("Opens a Spotify-linked Google sign-in in a browser window. Your library, playlists and search; every track plays through its YouTube Music match.")
             }
 
-            Section {
+            SettingsGroup(title: "YouTube Music", footer: "Search and playback work without an account. Signing in adds your library playlists, and Unify uses your account to play the tracks YouTube refuses to play anonymously. Google may restrict accounts it sees used by other apps.") {
                 if let account = model.youtubeAccount {
                     signedIn(name: account.name, detail: account.handle, photo: account.photoURL) {
                         Task { await model.signOutYouTube() }
@@ -29,13 +25,9 @@ struct AccountsView: View {
                 } else {
                     Button("Sign in with Google…") { openWindow(id: "login", value: WebSignIn.google) }
                 }
-            } header: {
-                Text("YouTube Music")
-            } footer: {
-                Text("Search and playback work without an account. Signing in adds your library playlists, and Unify uses your account to play the tracks YouTube refuses to play anonymously. Google may restrict accounts it sees used by other apps.")
             }
 
-            Section {
+            SettingsGroup(title: "SoundCloud", footer: "Search and playback work without an account. Signing in adds your likes, playlists and full Go+ streams.") {
                 if let account = model.soundCloudAccount {
                     signedIn(name: account.name, detail: account.permalink, photo: account.photoURL) {
                         Task { await model.signOutSoundCloud() }
@@ -43,15 +35,8 @@ struct AccountsView: View {
                 } else {
                     Button("Sign in to SoundCloud…") { openWindow(id: "login", value: WebSignIn.soundCloud) }
                 }
-            } header: {
-                Text("SoundCloud")
-            } footer: {
-                Text("Search and playback work without an account. Signing in adds your likes, playlists and full Go+ streams.")
             }
         }
-        .formStyle(.grouped)
-        .frame(maxWidth: 680)
-        .frame(maxWidth: .infinity)
     }
 
     private func signedIn(name: String, detail: String, photo: URL?, signOut: @escaping () -> Void) -> some View {
@@ -102,6 +87,7 @@ private struct SpotifyAccountSection: View {
                 HStack {
                     TextField("Code", text: $code)
                         .textContentType(.oneTimeCode)
+                        .textFieldStyle(.roundedBorder)
                         .onSubmit(submitCode)
                     Button("Continue", action: submitCode).disabled(code.trimmed.isEmpty)
                     Button("Cancel") { model.cancelSpotifySignIn() }
@@ -116,7 +102,7 @@ private struct SpotifyAccountSection: View {
                     Text(message).foregroundStyle(.red)
                 }
                 Button("Continue with Google…") { openWindow(id: "login", value: WebSignIn.spotifyGoogle) }
-                Toggle("Sign in with an email code or password instead", isOn: $showManual.animation())
+                SettingsToggle("Sign in with an email code or password instead", isOn: $showManual.animation())
                 if showManual {
                     manualSignIn
                 }
@@ -126,14 +112,20 @@ private struct SpotifyAccountSection: View {
 
     @ViewBuilder
     private var manualSignIn: some View {
-                Picker("Sign in with", selection: $usePassword) {
-                    Text("Email code").tag(false)
-                    Text("Password").tag(true)
+                SettingsRow(label: "Sign in with") {
+                    Picker("Sign in with", selection: $usePassword) {
+                        Text("Email code").tag(false)
+                        Text("Password").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
                 if usePassword {
                     TextField("Email or username", text: $username).textContentType(.username)
+                        .textFieldStyle(.roundedBorder)
                     SecureField("Password", text: $password).textContentType(.password)
+                        .textFieldStyle(.roundedBorder)
                     Button("Sign In") {
                         model.signInSpotify(username: username.trimmed, password: password)
                         password = ""
@@ -141,6 +133,7 @@ private struct SpotifyAccountSection: View {
                     .disabled(username.trimmed.isEmpty || password.isEmpty)
                 } else {
                     TextField("Email address", text: $email).textContentType(.emailAddress).onSubmit(sendCode)
+                        .textFieldStyle(.roundedBorder)
                     Button("Send Code", action: sendCode).disabled(!email.contains("@"))
                 }
     }

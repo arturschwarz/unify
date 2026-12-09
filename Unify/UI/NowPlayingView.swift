@@ -15,7 +15,9 @@ struct NowPlayingView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let showsQueue = geometry.size.width >= 860
+            // Up Next only when the window has room and there is more than one song to list; without it
+            // the cover and controls take the middle of the whole width.
+            let showsQueue = geometry.size.width >= 860 && player.queue.count > 1
             // The details under the cover take about 290 points, the margins about 90.
             let room = (showsQueue ? geometry.size.width - 380 : geometry.size.width) - 80
             let cover = min(geometry.size.height - 340, room - 40, 460)
@@ -40,7 +42,12 @@ struct NowPlayingView: View {
                     }
                     .frame(width: showsPicture ? picture : max(cover, 140), height: showsPicture ? picture / video.aspect : max(cover, 140))
                     .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
-                    .overlay(alignment: .bottomTrailing) { videoToggle }
+                    .overlay(alignment: .bottomTrailing) {
+                        HStack(spacing: 0) {
+                            fullScreenButton
+                            videoToggle
+                        }
+                    }
                     details
                         .frame(width: max(cover, 320))
                         .padding(.top, 24)
@@ -68,7 +75,8 @@ struct NowPlayingView: View {
                     .background(.thinMaterial, in: Circle())
             }
             .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
+            // While the video fills the screen, Escape leaves that instead.
+            .keyboardShortcut(model.videoFullScreen ? nil : .cancelAction)
             .help("Close Now Playing (Esc)")
             .padding(.top, 10)
             .padding(.trailing, 18)
@@ -92,6 +100,29 @@ struct NowPlayingView: View {
         .padding(10)
         .help(hasVideo ? label : "")
         .accessibilityLabel(label)
+        .accessibilityHidden(!hasVideo)
+        .opacity(hasVideo ? 1 : 0)
+        .disabled(!hasVideo)
+    }
+
+    /// Shows the video over the whole screen, with the playback controls. Like the toggle, it is
+    /// always there and only unseen for a track without a video.
+    private var fullScreenButton: some View {
+        let hasVideo = !video.failed && (player.hasMusicVideo || video.ready)
+        return Button {
+            player.videoChoice = true
+            model.setVideoFullScreen(true)
+        } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(.black.opacity(0.55), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 10)
+        .help(hasVideo ? "Full Screen Video" : "")
+        .accessibilityLabel("Full Screen Video")
         .accessibilityHidden(!hasVideo)
         .opacity(hasVideo ? 1 : 0)
         .disabled(!hasVideo)
@@ -141,25 +172,32 @@ struct VideoLoader: View {
     }
 }
 
-/// The picture of a player, without any controls of its own. While it is seen the display stays awake.
-private struct VideoSurface: NSViewRepresentable {
+/// The picture of a player, without any controls of its own. While the large player's is seen the
+/// display stays awake; the full screen one lies over it and leaves that to it.
+struct VideoSurface: NSViewRepresentable {
     let player: AVPlayer
     let shown: Bool
+    var keepsDisplayAwake = true
 
-    func makeNSView(context: Context) -> LayerView { LayerView() }
+    func makeNSView(context: Context) -> LayerView {
+        let view = LayerView()
+        view.keepsDisplayAwake = keepsDisplayAwake
+        return view
+    }
 
     func updateNSView(_ view: LayerView, context: Context) {
         view.playerLayer.player = player
-        player.preventsDisplaySleepDuringVideoPlayback = shown
+        if keepsDisplayAwake { player.preventsDisplaySleepDuringVideoPlayback = shown }
     }
 
     static func dismantleNSView(_ view: LayerView, coordinator: ()) {
-        view.playerLayer.player?.preventsDisplaySleepDuringVideoPlayback = false
+        if view.keepsDisplayAwake { view.playerLayer.player?.preventsDisplaySleepDuringVideoPlayback = false }
         view.playerLayer.player = nil
     }
 
     final class LayerView: NSView {
         let playerLayer = AVPlayerLayer()
+        var keepsDisplayAwake = true
 
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -191,61 +229,159 @@ private struct NowPlayingBackground: View {
     }
 }
 
-/// The tracks after the current one; clicking one plays it.
+/// The whole queue: the tracks already played greyed out above the current one, which the list keeps
+/// in view, and those to come. A click selects a track, a double-click plays it, so going back works too.
 private struct UpNextList: View {
     @Environment(Player.self) private var player
+    @State private var selected: Int?
 
     var body: some View {
-        let start = (player.index ?? -1) + 1
-        let upcoming = Array(player.queue.enumerated().dropFirst(max(start, 0)))
+        let current = player.index
         VStack(alignment: .leading, spacing: 10) {
-            Text("Up Next").font(.title3.bold())
-            if upcoming.isEmpty {
-                Text("Nothing else is queued.").foregroundStyle(.secondary)
+            HStack {
+                Text("Up Next").font(.title3.bold())
+                Spacer()
+                RepeatButton()
+            }
+            if player.queue.isEmpty {
+                Text("Nothing is queued.").foregroundStyle(.secondary)
                 Spacer()
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(upcoming, id: \.offset) { position, music in
-                            QueueRow(music: music) { player.jump(to: position) }
+                ScrollViewReader { scroller in
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(Array(player.queue.enumerated()), id: \.offset) { position, music in
+                                QueueRow(music: music,
+                                         place: current.map { position < $0 ? .played : position == $0 ? .current : .upcoming } ?? .upcoming,
+                                         isSelected: selected == position,
+                                         select: { selected = position },
+                                         play: { player.jump(to: position) })
+                                    .id(position)
+                            }
+                            if let current, player.repeatMode == .off, current == player.queue.count - 1 {
+                                Text("Nothing else is queued.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 8)
+                            }
                         }
                     }
+                    .scrollIndicators(.automatic)
+                    // The scroll bar floats over what it scrolls: it gets the panel's margin to itself.
+                    .contentMargins(.trailing, 16, for: .scrollContent)
+                    .padding(.trailing, -12)
+                    // The current track at the top, the played ones a scroll up.
+                    .onAppear { if let current { scroller.scrollTo(current, anchor: .top) } }
+                    .onChange(of: current) { _, now in
+                        guard let now else { return }
+                        withAnimation(.easeInOut(duration: 0.3)) { scroller.scrollTo(now, anchor: .top) }
+                    }
                 }
-                .scrollIndicators(.automatic)
-                // The scroll bar floats over what it scrolls: it gets the panel's margin to itself.
-                .contentMargins(.trailing, 16, for: .scrollContent)
-                .padding(.trailing, -12)
             }
         }
         .padding(16)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        // Rows are known by their place: a new queue must not keep the old selection.
+        .onChange(of: player.queue) { selected = nil }
+    }
+}
+
+/// One button for the three ways a queue repeats: off, the whole list, the current song.
+private struct RepeatButton: View {
+    @Environment(Player.self) private var player
+    @State private var hovered = false
+
+    var body: some View {
+        let mode = player.repeatMode
+        Button { player.cycleRepeat() } label: {
+            Image(systemName: mode == .one ? "repeat.1" : "repeat")
+                .font(.system(size: 14, weight: .semibold))
+                // White while repeating, grey when off.
+                .foregroundStyle(mode == .off ? Color.secondary : Color.white)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(mode == .off ? Color.primary.opacity(hovered ? 0.08 : 0) : Color.white.opacity(hovered ? 0.26 : 0.18)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressableStyle())
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovered)
+        .animation(.easeOut(duration: 0.12), value: mode)
+        .help(help(mode))
+        .accessibilityLabel("Repeat")
+        .accessibilityValue(mode == .off ? "Off" : mode == .all ? "All" : "One")
+    }
+
+    private func help(_ mode: RepeatMode) -> String {
+        switch mode {
+        case .off: "Repeat is off. Click to repeat the whole list."
+        case .all: "Repeating the whole list. Click to repeat the current song."
+        case .one: "Repeating the current song. Click to turn repeat off."
+        }
+    }
+}
+
+/// Gives a little as it is pressed.
+private struct PressableStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.88 : 1)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
 
 private struct QueueRow: View {
+    /// Where the track stands against the one playing.
+    enum Place { case played, current, upcoming }
+
     let music: Music
+    let place: Place
+    let isSelected: Bool
+    let select: () -> Void
     let play: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        Button(action: play) {
-            HStack(spacing: 10) {
-                Artwork(url: music.imageURL, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(music.title).lineLimit(1)
-                    Text(music.subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing: 10) {
+            Artwork(url: music.imageURL, size: 44)
+                .overlay {
+                    if place == .current {
+                        RoundedRectangle(cornerRadius: Artwork.cornerRadius(for: 44)).fill(.black.opacity(0.45))
+                        Image(systemName: "speaker.wave.2.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                    }
                 }
-                Spacer(minLength: 4)
-                Text(music.duration).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(music.title).lineLimit(1)
+                    .fontWeight(place == .current ? .semibold : .regular)
+                Text(music.subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
+            Spacer(minLength: 4)
+            Text(music.duration).font(.callout).monospacedDigit().foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
+        // Played tracks stay, greyed out, so the list can be gone back through.
+        .opacity(place == .played ? 0.45 : 1)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(background, in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .help("Play \(music.title)")
+        .onTapGesture(count: 2, perform: play)
+        // Seen at once, not after the wait for a second click.
+        .simultaneousGesture(TapGesture().onEnded(select))
+        .contextMenu {
+            Button("Play", action: play)
+        }
+        .help("Double-click to play \(music.title)")
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: "Play", play)
+    }
+
+    private var background: AnyShapeStyle {
+        if isSelected { return AnyShapeStyle(Color.accentColor.opacity(0.25)) }
+        if place == .current { return AnyShapeStyle(.quaternary.opacity(0.8)) }
+        return hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear)
     }
 }

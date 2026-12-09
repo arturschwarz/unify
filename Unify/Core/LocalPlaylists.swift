@@ -13,7 +13,7 @@ struct LocalPlaylist: Codable, Identifiable, Equatable {
     var music: Music { Music(id: id, title: name, subtitle: formatSongCount(tracks.count), kind: .playlist) }
 }
 
-/// The playlists imported from CSV files, newest last. They exist only on this Mac.
+/// The playlists made in Unify or imported from CSV files, newest last. They exist only on this Mac.
 @MainActor
 @Observable
 final class LocalPlaylists {

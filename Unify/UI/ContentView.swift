@@ -1,17 +1,42 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The window: its header (window buttons, search, account), the sidebar and page, and a full-width
+/// The window: its header (window buttons, then search and account on the right), the sidebar and page, and a full-width
 /// mini player. The large player covers everything under the header when open.
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @State private var newPlaylistName = ""
+    @AppStorage(Preferences.sidebarWidth) private var sidebarWidth = ContentView.sidebarWidths.ideal
+    /// Saves the width once a resize has settled, not at each step of the drag.
+    @State private var savingWidth: Task<Void, Never>?
+    /// Whether the saved width was given back to the split view, so the width it starts with is not saved.
+    @State private var restoredWidth = false
+
+    static let sidebarWidths = (min: 220.0, ideal: 260.0, max: 340.0)
 
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
             HSplitView {
                 SidebarView(selection: $model.selection)
-                    .frame(minWidth: 220, idealWidth: 260, maxWidth: 340, maxHeight: .infinity)
+                    .frame(minWidth: Self.sidebarWidths.min, idealWidth: Self.sidebarWidths.ideal,
+                           maxWidth: Self.sidebarWidths.max, maxHeight: .infinity)
+                    // HSplitView starts its first pane at the smallest width and keeps no position of its
+                    // own, so the saved one is given to the split view under it.
+                    .background(SplitViewFinder { split in
+                        guard !restoredWidth else { return }
+                        restoredWidth = true
+                        let width = min(max(sidebarWidth, Self.sidebarWidths.min), Self.sidebarWidths.max)
+                        split.setPosition(width, ofDividerAt: 0)
+                    })
+                    .onGeometryChange(for: Double.self) { $0.size.width.rounded() } action: { width in
+                        guard restoredWidth else { return }
+                        savingWidth?.cancel()
+                        savingWidth = Task {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            if !Task.isCancelled, width != sidebarWidth { sidebarWidth = width }
+                        }
+                    }
                 DetailView(item: model.selection ?? .home)
                     .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)
@@ -25,16 +50,29 @@ struct ContentView: View {
                     .transition(.move(edge: .bottom))
             }
         }
+        .overlay {
+            if model.videoFullScreen {
+                FullScreenVideoView()
+                    .transition(.opacity)
+            }
+        }
+        .toolbar(model.videoFullScreen ? .hidden : .automatic, for: .windowToolbar)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+            model.windowLeftFullScreen()
+        }
         .toolbar {
+            // An empty middle splits the toolbar in two, so the controls go to the right edge: without one,
+            // every item lines up after the window buttons.
             if #available(macOS 26, *) {
-                // From macOS 26 toolbar items sit on a shared glass background; these draw their own.
-                ToolbarItem(placement: .principal) { HeaderSearchField() }
+                // From macOS 26 toolbar items sit on a shared glass background; these draw their own, and
+                // the empty one would show as a line.
+                ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
                     .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .primaryAction) { AccountButton() }
+                ToolbarItem(placement: .primaryAction) { HeaderControls() }
                     .sharedBackgroundVisibility(.hidden)
             } else {
-                ToolbarItem(placement: .principal) { HeaderSearchField() }
-                ToolbarItem(placement: .primaryAction) { AccountButton() }
+                ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
+                ToolbarItem(placement: .primaryAction) { HeaderControls() }
             }
         }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
@@ -56,7 +94,51 @@ struct ContentView: View {
                             presenting: model.playlistToRemove) { playlist in
             Button("Remove Playlist", role: .destructive) { model.removeLocalPlaylist(playlist.id) }
         } message: { _ in
-            Text("It is removed from this Mac. The CSV file it came from is not touched.")
+            Text("It is removed from this Mac. If it came from a CSV file, that file is not touched.")
+        }
+        .sheet(item: $model.addingToPlaylist) { addition in
+            AddToPlaylistView(addition: addition)
+        }
+        .alert("New Playlist", isPresented: $model.creatingPlaylist) {
+            TextField("Name", text: $newPlaylistName)
+            Button("Create") { model.createLocalPlaylist(named: newPlaylistName) }
+                .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A playlist kept on this Mac. Add songs to it from any list with the context menu.")
+        }
+        .onChange(of: model.creatingPlaylist) { _, asking in
+            if asking { newPlaylistName = "" }
+        }
+    }
+}
+
+/// Hands over the AppKit split view this view sits in, once it is in a window.
+private struct SplitViewFinder: NSViewRepresentable {
+    let found: (NSSplitView) -> Void
+
+    func makeNSView(context: Context) -> FinderView { FinderView(found: found) }
+    func updateNSView(_ view: FinderView, context: Context) {}
+
+    final class FinderView: NSView {
+        let found: (NSSplitView) -> Void
+
+        init(found: @escaping (NSSplitView) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            // After this layout pass, so the split view has its panes.
+            DispatchQueue.main.async { [weak self] in
+                var view = self?.superview
+                while let current = view, !(current is NSSplitView) { view = current.superview }
+                if let split = view as? NSSplitView { self?.found(split) }
+            }
         }
     }
 }
@@ -64,39 +146,32 @@ struct ContentView: View {
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Binding var selection: SidebarItem?
+    /// The sections showing all their playlists; the others show the first few.
+    @State private var expanded: Set<SidebarSection> = []
+    /// A section being dragged by its title. The list itself does not animate sections changing
+    /// places, so while it lasts a layer of cards covers the sections: the dragged one follows the
+    /// pointer and the others slide to where the drop would leave them.
+    @State private var reorder: SectionReorder?
+    /// Where the list and the first section's title are in the window, to place that layer.
+    @State private var listFrame: CGRect = .zero
+    @State private var firstTitleY: CGFloat = 0
+    /// What the pointer is over, and what it went down on until the button is let go. Clicks are left to
+    /// the list (a gesture on a row would take selection from it), so presses are seen as they pass.
+    @State private var hovered: SidebarTarget?
+    @State private var pressed: SidebarTarget?
+    @State private var mouseMonitor: Any?
 
     var body: some View {
         List(selection: $selection) {
-            Label("Home", systemImage: "house").tag(SidebarItem.home)
-            Label("Search", systemImage: "magnifyingglass").tag(SidebarItem.search)
+            interactiveRow(.home) { Label("Home", systemImage: "house") }
+            interactiveRow(.search) { Label("Search", systemImage: "magnifyingglass") }
 
-            if model.spotifyUser != nil {
-                Section("Spotify") {
-                    row("Liked Songs", item: .spotifyLiked) { SymbolTile(symbol: "heart.fill", colors: [.purple, .blue]) }
-                    playlists(model.spotifyPlaylists, error: model.libraryErrors[.spotify])
+            ForEach(shownSections) { section in
+                Section {
+                    content(of: section)
+                } header: {
+                    header(of: section)
                 }
-            }
-            if model.youtubeAccount != nil {
-                Section("YouTube Music") {
-                    playlists(model.youtubePlaylists, error: model.libraryErrors[.youtubeMusic])
-                }
-            }
-            if model.soundCloudAccount != nil {
-                Section("SoundCloud") {
-                    row("Likes", item: .soundCloudLikes) { SymbolTile(symbol: "heart.fill", colors: [.orange, .red]) }
-                    playlists(model.soundCloudPlaylists, error: model.libraryErrors[.soundCloud])
-                }
-            }
-            Section("On This Mac") {
-                playlists(model.local.all.map(\.music), error: nil)
-                Button { model.importingPlaylist = true } label: {
-                    SidebarRow(title: "Import Playlist…") {
-                        Image(systemName: "square.and.arrow.down").foregroundStyle(.secondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Import a CSV file exported from the Android app")
             }
         }
         .listStyle(.sidebar)
@@ -117,27 +192,345 @@ struct SidebarView: View {
         .overlay(alignment: .bottom) {
             if model.loadingLibraries { ProgressView().controlSize(.small).padding(8) }
         }
-    }
-
-    private func row<Icon: View>(_ title: String, item: SidebarItem, @ViewBuilder icon: @escaping () -> Icon) -> some View {
-        HStack {
-            SidebarRow(title: title, icon: icon)
-            if model.startingPlayback == item {
-                Spacer(minLength: 4)
-                ProgressView().controlSize(.small)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { listFrame = $0 }
+        .overlay {
+            if let reorder {
+                SectionReorderLayer(reorder: reorder, detail: detail(of:))
+                    .transition(.opacity)
             }
         }
-        .tag(item)
+        .onAppear(perform: watchPresses)
+        .onDisappear {
+            if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+            mouseMonitor = nil
+        }
+    }
+
+    // MARK: Hover and press
+
+    /// Notes a press on what the pointer is over, and lets it go with the button.
+    private func watchPresses() {
+        guard mouseMonitor == nil else { return }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            guard let target = hovered else { return event }
+            withAnimation(.easeOut(duration: 0.08)) { pressed = target }
+            // The list follows the mouse itself while it is down, so the release is watched for.
+            Task { @MainActor in
+                while NSEvent.pressedMouseButtons & 1 != 0 { try? await Task.sleep(for: .milliseconds(30)) }
+                withAnimation(.easeOut(duration: 0.15)) { if pressed == target { pressed = nil } }
+            }
+            return event
+        }
+    }
+
+    private func hover(_ target: SidebarTarget, _ inside: Bool) {
+        withAnimation(.easeOut(duration: 0.12)) {
+            if inside { hovered = target } else if hovered == target { hovered = nil }
+        }
+    }
+
+    /// The tint behind something the pointer is over, deeper while it is pressed.
+    private func highlight(_ target: SidebarTarget) -> Color {
+        Color.primary.opacity(pressed == target ? 0.16 : hovered == target ? 0.07 : 0)
+    }
+
+    /// A row of the list with the hover tint behind it and a slight give when pressed. The selection
+    /// is drawn over the tint.
+    private func interactiveRow<Content: View>(_ item: SidebarItem, @ViewBuilder content: () -> Content) -> some View {
+        rowFeedback(.item(item), content: content).tag(item)
+    }
+
+    private func rowFeedback<Content: View>(_ target: SidebarTarget, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .scaleEffect(pressed == target ? 0.97 : 1, anchor: .leading)
+            .onHover { hover(target, $0) }
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(highlight(target))
+                    .padding(.horizontal, 10)
+            )
+    }
+
+    /// The sections shown, in the saved order.
+    private var shownSections: [SidebarSection] {
+        model.sidebarSections.filter(model.shownSidebarSections.contains)
     }
 
     @ViewBuilder
-    private func playlists(_ items: [Music], error: String?) -> some View {
+    private func content(of section: SidebarSection) -> some View {
+        switch section {
+        case .spotify:
+            row("Liked Songs", item: .spotifyLiked) { SymbolTile(symbol: "heart.fill", colors: [.purple, .blue]) }
+            playlists(model.spotifyPlaylists, in: .spotify, error: model.libraryErrors[.spotify])
+        case .youtubeMusic:
+            playlists(model.youtubePlaylists, in: .youtubeMusic, error: model.libraryErrors[.youtubeMusic])
+        case .soundCloud:
+            row("Likes", item: .soundCloudLikes) { SymbolTile(symbol: "heart.fill", colors: [.orange, .red]) }
+            playlists(model.soundCloudPlaylists, in: .soundCloud, error: model.libraryErrors[.soundCloud])
+        case .local:
+            playlists(model.local.all.map(\.music), in: .local, error: nil)
+        }
+    }
+
+    /// A section's title, which can be dragged onto another section; its menu moves it too.
+    private func header(of section: SidebarSection) -> some View {
+        let shown = shownSections
+        let target = SidebarTarget.header(section)
+        return HStack(spacing: 6) {
+            Text(section.title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(hovered == target || pressed == target ? .primary : .secondary)
+            Spacer(minLength: 4)
+            // Shows that the title can be dragged.
+            Image(systemName: "line.3.horizontal")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                // As wide as the "+" button, so both symbols keep the same room on their right.
+                .frame(width: SidebarIconButtonStyle.size, height: SidebarIconButtonStyle.size)
+                .opacity(hovered == target ? 1 : 0)
+            if section == .local {
+                Button { model.creatingPlaylist = true } label: {
+                    Image(systemName: "plus").font(.body.weight(.medium))
+                }
+                .buttonStyle(SidebarIconButtonStyle())
+                .help("New Playlist")
+            }
+        }
+            .padding(.vertical, 3)
+            .padding(.leading, 4)
+            // Ends with the rows' highlight, leaving the "+" a little room on its right.
+            .padding(.trailing, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(highlight(target)))
+            .padding(.leading, -4)
+            .padding(.trailing, 8)
+            .scaleEffect(pressed == target ? 0.98 : 1, anchor: .leading)
+            .contentShape(Rectangle())
+            .onHover { hover(target, $0) }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { y in
+                if section == shownSections.first { firstTitleY = y }
+            }
+            .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                .onChanged { drag(section, y: $0.location.y) })
+            .contextMenu {
+                Button("Move Up") { model.moveSidebarSection(section, by: .up) }
+                    .disabled(section == shown.first)
+                Button("Move Down") { model.moveSidebarSection(section, by: .down) }
+                    .disabled(section == shown.last)
+                Divider()
+                Button("Move to Top") { model.moveSidebarSection(section, to: .up) }
+                    .disabled(section == shown.first)
+                Button("Move to Bottom") { model.moveSidebarSection(section, to: .down) }
+                    .disabled(section == shown.last)
+            }
+    }
+
+    /// The gesture only tells that a drag began: the list takes the mouse over after its first change,
+    /// so from there the pointer is followed until the button is let go.
+    private func drag(_ section: SidebarSection, y: CGFloat) {
+        guard reorder == nil else { return }
+        let shown = shownSections
+        // The cards start where the titles do, so the sections above stay in view; never above the list.
+        let top = max(firstTitleY - listFrame.minY, SectionReorderLayer.padding)
+        withAnimation(.easeOut(duration: 0.15)) {
+            reorder = SectionReorder(sections: shown, dragged: section, top: top, pointer: y - listFrame.minY)
+        }
+        // `y` is in the window, top down; the pointer's screen position goes bottom up on the same scale.
+        let startScreenY = NSEvent.mouseLocation.y
+        Task { @MainActor in
+            while NSEvent.pressedMouseButtons & 1 != 0 {
+                follow(y + startScreenY - NSEvent.mouseLocation.y - listFrame.minY)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            finishDragging()
+        }
+    }
+
+    /// The dragged card follows the pointer at once; the others slide when its place changes.
+    private func follow(_ pointer: CGFloat) {
+        guard let current = reorder else { return }
+        let order = current.ordered(at: current.slot(at: pointer))
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { reorder?.pointer = pointer }
+        if order != current.sections {
+            withAnimation(.snappy(duration: 0.25)) { reorder?.sections = order }
+        }
+    }
+
+    private func finishDragging() {
+        guard let reorder else { return }
+        var order = model.sidebarSections
+        for (index, section) in reorder.sections.enumerated() {
+            order = SidebarSection.placing(section, at: index, in: order, shown: model.shownSidebarSections)
+        }
+        model.setSidebarSections(order)
+        withAnimation(.easeOut(duration: 0.15)) { self.reorder = nil }
+    }
+
+    /// What a card says under its title.
+    private func detail(of section: SidebarSection) -> String {
+        let count = switch section {
+        case .spotify: model.spotifyPlaylists.count
+        case .youtubeMusic: model.youtubePlaylists.count
+        case .soundCloud: model.soundCloudPlaylists.count
+        case .local: model.local.all.count
+        }
+        return count == 1 ? "1 playlist" : "\(count) playlists"
+    }
+
+    private func row<Icon: View>(_ title: String, item: SidebarItem, @ViewBuilder icon: @escaping () -> Icon) -> some View {
+        interactiveRow(item) {
+            HStack {
+                SidebarRow(title: title, icon: icon)
+                if model.startingPlayback == item {
+                    Spacer(minLength: 4)
+                    ProgressView().controlSize(.small)
+                }
+            }
+        }
+    }
+
+    /// A section's playlists: the first few, then a button to show the rest (and to fold them again).
+    @ViewBuilder
+    private func playlists(_ items: [Music], in section: SidebarSection, error: String?) -> some View {
+        let isExpanded = expanded.contains(section)
         if let error {
             Text(error).font(.caption).foregroundStyle(.secondary).lineLimit(3)
         }
-        ForEach(items) { playlist in
+        ForEach(isExpanded ? items : Array(items.prefix(Self.collapsedPlaylistCount))) { playlist in
             row(playlist.title, item: .playlist(playlist)) { CoverArt(urls: model.cover(for: playlist), size: sidebarArtworkSize) }
         }
+        if items.count > Self.collapsedPlaylistCount {
+            // The tint goes on the row itself: the list does not read it from a button's label.
+            rowFeedback(.showMore(section)) {
+                Button {
+                    if isExpanded { expanded.remove(section) } else { expanded.insert(section) }
+                } label: {
+                    SidebarRow(title: isExpanded ? "Show Less" : "Show More") {
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down").foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private static let collapsedPlaylistCount = 3
+}
+
+/// Something in the sidebar that answers the pointer.
+enum SidebarTarget: Hashable {
+    case item(SidebarItem)
+    case header(SidebarSection)
+    case showMore(SidebarSection)
+}
+
+/// A small symbol button: a round tint while the pointer is over it, deeper and a little smaller
+/// while it is pressed.
+struct SidebarIconButtonStyle: ButtonStyle {
+    static let size: CGFloat = 22
+
+    func makeBody(configuration: Configuration) -> some View {
+        IconButton(configuration: configuration)
+    }
+
+    private struct IconButton: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovered = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(hovered || configuration.isPressed ? .primary : .secondary)
+                .frame(width: SidebarIconButtonStyle.size, height: SidebarIconButtonStyle.size)
+                .background(Circle().fill(Color.primary.opacity(configuration.isPressed ? 0.16 : hovered ? 0.08 : 0)))
+                .scaleEffect(configuration.isPressed ? 0.88 : 1)
+                .contentShape(Circle())
+                .onHover { hovered = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovered)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+        }
+    }
+}
+
+/// A drag of a sidebar section in progress, in the layer's coordinates.
+struct SectionReorder {
+    /// The sections shown, in the order the drop would leave them.
+    var sections: [SidebarSection]
+    let dragged: SidebarSection
+    /// Where the first card starts.
+    let top: CGFloat
+    /// Where the pointer is, top down.
+    var pointer: CGFloat
+
+    /// The place among the cards the pointer is over, from the first to the last.
+    func slot(at y: CGFloat) -> Int {
+        let slot = Int(((y - top) / SectionReorderLayer.pitch).rounded(.down))
+        return min(max(slot, 0), sections.count - 1)
+    }
+
+    /// The cards with the dragged one at `slot`.
+    func ordered(at slot: Int) -> [SidebarSection] {
+        var order = sections.filter { $0 != dragged }
+        order.insert(dragged, at: min(slot, order.count))
+        return order
+    }
+}
+
+/// The sections as cards while one is dragged: a gap where it would land, the others sliding to their
+/// places, and its own card under the pointer.
+struct SectionReorderLayer: View {
+    let reorder: SectionReorder
+    let detail: (SidebarSection) -> String
+
+    static let cardHeight: CGFloat = 40
+    static let spacing: CGFloat = 6
+    static var pitch: CGFloat { cardHeight + spacing }
+    static let padding: CGFloat = 8
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(.regularMaterial)
+                .padding(.top, reorder.top - Self.padding)
+            VStack(spacing: Self.spacing) {
+                ForEach(reorder.sections) { section in
+                    if section == reorder.dragged {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.accentColor.opacity(0.6), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                            .frame(height: Self.cardHeight)
+                    } else {
+                        card(section)
+                    }
+                }
+            }
+            .padding(.top, reorder.top)
+            .padding(.horizontal, Self.padding)
+            card(reorder.dragged)
+                .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                .scaleEffect(1.03)
+                .padding(.horizontal, Self.padding)
+                .offset(y: reorder.pointer - Self.cardHeight / 2)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
+
+    private func card(_ section: SidebarSection) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
+            Text(section.title).font(.headline)
+            Spacer(minLength: 4)
+            Text(detail(section)).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: Self.cardHeight)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

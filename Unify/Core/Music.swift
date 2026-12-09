@@ -7,7 +7,7 @@ enum MusicKind: String, Codable, Hashable {
 /// Where an item comes from. Spotify items are metadata only: their audio is the YouTube Music match.
 enum MusicSource: String {
     case spotify, youtubeMusic, soundCloud
-    /// A playlist kept on this Mac (an imported one); its tracks keep their own services.
+    /// A playlist kept on this Mac (made here or imported); its tracks keep their own services.
     case local
 
     var label: String {
@@ -15,7 +15,7 @@ enum MusicSource: String {
         case .spotify: "Spotify"
         case .youtubeMusic: "YouTube Music"
         case .soundCloud: "SoundCloud"
-        case .local: "On This Mac"
+        case .local: "Local Playlist"
         }
     }
 }
