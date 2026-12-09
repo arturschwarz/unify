@@ -57,8 +57,7 @@ Unify/Playback    AVPlayer queue, the YouTube resource loader, the music video f
                  signal meter
 Unify/UI          SwiftUI views and the web sign-in sheet
 UnifyTests        Unit tests with doubles, and opt-in live tests
-scripts          make-app-icon.swift: regenerates the app icon from the Android app's launcher icon;
-                 potoken-check: the token web page against a stand-in for BotGuard
+scripts          potoken-check: the token web page against a stand-in for BotGuard
 ```
 
 | Android app | Unify |
@@ -110,9 +109,8 @@ xcodebuild -project Unify.xcodeproj -scheme Unify -derivedDataPath build build
 open build/Build/Products/Debug/Unify.app   # or open Unify.xcodeproj and run
 ```
 
-The app icon is the Android app's launcher icon (the part the launcher mask shows, in macOS's rounded
-square). After changing the Android icon, run `swift scripts/make-app-icon.swift` with the path to its
-`ic_launcher_foreground.png` to regenerate it.
+The app icon is Unify's own: the PNGs in `Unify/Assets.xcassets/AppIcon.appiconset`, one per size
+macOS asks for. Replace them all together to change it.
 
 The project is generated from `project.yml`, and `Unify.xcodeproj` is not committed. Builds are
 signed ad hoc. Because the signature changes with every build, macOS may ask once per build before
