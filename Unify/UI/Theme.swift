@@ -134,3 +134,64 @@ struct AccentButtonStyle: ButtonStyle {
         }
     }
 }
+
+/// A symbol in a lime circle, dark on the lime, deeper lime and a little smaller while pressed.
+struct AccentCircleButtonStyle: ButtonStyle {
+    let size: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        AccentCircle(configuration: configuration, size: size)
+    }
+
+    private struct AccentCircle: View {
+        let configuration: ButtonStyleConfiguration
+        let size: CGFloat
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: size * 0.4, weight: .semibold))
+                .foregroundStyle(Theme.onAccent)
+                .frame(width: size, height: size)
+                .background(configuration.isPressed ? Theme.accentDeep : Theme.accent, in: Circle())
+                .contentShape(Circle())
+                .opacity(isEnabled ? 1 : 0.4)
+                .scaleEffect(configuration.isPressed ? 0.92 : 1)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+        }
+    }
+}
+
+/// A symbol in a circle that tints under the pointer and deepens while pressed. A filled one keeps a
+/// faint circle at rest and its symbol at full strength; otherwise the symbol is grey until pointed at.
+struct CircleIconButtonStyle: ButtonStyle {
+    var size: CGFloat = 32
+    var filled = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        CircleIcon(configuration: configuration, size: size, filled: filled)
+    }
+
+    private struct CircleIcon: View {
+        let configuration: ButtonStyleConfiguration
+        let size: CGFloat
+        let filled: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var hovered = false
+
+        var body: some View {
+            let active = hovered && isEnabled
+            configuration.label
+                .font(.system(size: size * 0.42, weight: .medium))
+                .foregroundStyle(filled || active || configuration.isPressed ? Theme.text : Theme.text.opacity(0.6))
+                .frame(width: size, height: size)
+                .background(Circle().fill(Theme.text.opacity(configuration.isPressed ? 0.16 : active ? 0.1 : filled ? 0.06 : 0)))
+                .contentShape(Circle())
+                .opacity(isEnabled ? 1 : 0.4)
+                .scaleEffect(configuration.isPressed ? 0.92 : 1)
+                .onHover { hovered = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovered)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+        }
+    }
+}

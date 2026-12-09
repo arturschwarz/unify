@@ -164,6 +164,8 @@ final class AppModel {
     var addingToPlaylist: PlaylistAddition?
     /// An imported playlist whose removal is being confirmed.
     var playlistToRemove: Music?
+    /// A local playlist whose new name is being asked for.
+    var playlistToRename: Music?
     var notice: Notice?
 
     init(history: ListeningHistory? = nil, local: LocalPlaylists? = nil) {
@@ -479,6 +481,13 @@ final class AppModel {
         let backwards = order(for: .playlist(playlist.music)) != .original
         let places = Set(rows.map { backwards ? shown.count - 1 - $0 : $0 })
         local.remove(at: places, from: id)
+    }
+
+    /// Renames a local playlist; its page, if open, shows the new name.
+    func renameLocalPlaylist(_ id: String, to name: String) {
+        local.rename(id, to: name)
+        guard let renamed = local.playlist(id) else { return }
+        if case .playlist(let item) = selection, item.id == id { selection = .playlist(renamed.music) }
     }
 
     func removeLocalPlaylist(_ id: String) {

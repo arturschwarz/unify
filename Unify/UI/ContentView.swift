@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var newPlaylistName = ""
+    @State private var renamedPlaylistName = ""
     @AppStorage(Preferences.sidebarWidth) private var sidebarWidth = ContentView.sidebarWidths.ideal
     /// Saves the width once a resize has settled, not at each step of the drag.
     @State private var savingWidth: Task<Void, Never>?
@@ -111,6 +112,16 @@ struct ContentView: View {
         .onChange(of: model.creatingPlaylist) { _, asking in
             if asking { newPlaylistName = "" }
         }
+        .alert("Rename Playlist", isPresented: Binding(get: { model.playlistToRename != nil }, set: { if !$0 { model.playlistToRename = nil } }),
+               presenting: model.playlistToRename) { playlist in
+            TextField("Name", text: $renamedPlaylistName)
+            Button("Rename") { model.renameLocalPlaylist(playlist.id, to: renamedPlaylistName) }
+                .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: model.playlistToRename?.id) { _, id in
+            if let id { renamedPlaylistName = model.local.playlist(id)?.name ?? "" }
+        }
     }
 }
 
@@ -165,7 +176,6 @@ struct SidebarView: View {
     var body: some View {
         List(selection: $selection) {
             interactiveRow(.home) { Label("Home", systemImage: "house") }
-            interactiveRow(.search) { Label("Search", systemImage: "magnifyingglass") }
 
             ForEach(shownSections) { section in
                 Section {
@@ -186,6 +196,7 @@ struct SidebarView: View {
                 Button("Shuffle") { model.play(item, shuffled: true) }
                 if case .playlist(let playlist) = item, playlist.source == .local {
                     Divider()
+                    Button("Rename…") { model.playlistToRename = playlist }
                     Button("Remove Playlist…", role: .destructive) { model.playlistToRemove = playlist }
                 }
             }
@@ -328,6 +339,11 @@ struct SidebarView: View {
                     .disabled(section == shown.first)
                 Button("Move to Bottom") { model.moveSidebarSection(section, to: .down) }
                     .disabled(section == shown.last)
+                // Local playlists belong to no account.
+                if section != .local {
+                    Divider()
+                    Button("Account Settings…") { model.open(.accounts) }
+                }
             }
     }
 
@@ -584,7 +600,8 @@ struct DetailView: View {
         case .spotifyLiked: collection(title: "Liked Songs", subtitle: "Spotify", cover: [])
         case .soundCloudLikes: collection(title: "Likes", subtitle: "SoundCloud", cover: [])
         case .playlist(let playlist):
-            collection(title: playlist.title,
+            // A local playlist's name can change while its page is open.
+            collection(title: model.local.playlist(playlist.id)?.name ?? playlist.title,
                        subtitle: [playlist.source.label, owner(of: playlist)].filter { !$0.isEmpty }.joined(separator: " · "),
                        cover: model.cover(for: playlist))
         case .artist(let name): collection(title: name, subtitle: "Songs you’ve played by", cover: [])
@@ -620,6 +637,10 @@ struct CollectionView: View {
     @State private var loaded = TrackList()
     @State private var loading = false
     @State private var error: String?
+    /// The title of a local playlist while it is being renamed in place.
+    @State private var renaming = false
+    @State private var draftTitle = ""
+    @FocusState private var titleFocused: Bool
 
     private var local: Music? {
         if case .playlist(let playlist) = item, playlist.source == .local { return playlist }
@@ -640,29 +661,40 @@ struct CollectionView: View {
                 CoverArt(urls: cover.isEmpty ? playlistCover(from: list.tracks) : cover, size: 120)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
-                    Text(title).font(.largeTitle.bold()).lineLimit(2)
+                    titleView
                     Text(loading ? "Loading…" : formatSongCount(tracks.count)).font(.subheadline).foregroundStyle(.secondary)
-                    HStack {
-                        Button {
-                            player.play(tracks, startAt: 0, context: context)
-                        } label: {
-                            Label("Play", systemImage: "play.fill")
-                        }
-                        .buttonStyle(AccentButtonStyle())
-                        .disabled(tracks.isEmpty)
-                        Button {
-                            player.play(tracks.shuffled(), startAt: 0, context: context)
-                        } label: {
-                            Label("Shuffle", systemImage: "shuffle")
-                        }
-                        .disabled(tracks.isEmpty)
-                        actions
-                    }
-                    .padding(.top, 4)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
-            .padding(20)
+            .padding([.horizontal, .top], 20)
+            .padding(.bottom, 14)
+
+            // Play and shuffle on the left, the list's own actions at the far right.
+            HStack(spacing: 14) {
+                Button {
+                    player.play(tracks, startAt: 0, context: context)
+                } label: {
+                    Image(systemName: "play.fill")
+                }
+                .buttonStyle(AccentCircleButtonStyle(size: 52))
+                .disabled(tracks.isEmpty)
+                .help("Play")
+                .accessibilityLabel("Play")
+                Button {
+                    player.play(tracks.shuffled(), startAt: 0, context: context)
+                } label: {
+                    Image(systemName: "shuffle")
+                }
+                .buttonStyle(CircleIconButtonStyle(size: 44, filled: true))
+                .disabled(tracks.isEmpty)
+                .help("Shuffle")
+                .accessibilityLabel("Shuffle")
+                Spacer(minLength: 12)
+                HStack(spacing: 4) { actions }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
+
             if let error {
                 Text(error).foregroundStyle(.red).padding(.horizontal, 20).padding(.bottom, 8)
             }
@@ -671,6 +703,43 @@ struct CollectionView: View {
         .task { await load(reload: false) }
     }
 
+    /// The list's name. A local playlist's is renamed in place: double-click it or use the pencil,
+    /// then Return or a click elsewhere keeps the new name and Escape the old one.
+    @ViewBuilder
+    private var titleView: some View {
+        if renaming, local != nil {
+            TextField("Playlist Name", text: $draftTitle)
+                .textFieldStyle(.plain)
+                .font(.largeTitle.bold())
+                .focused($titleFocused)
+                .onSubmit { titleFocused = false }
+                .onExitCommand {
+                    draftTitle = title
+                    titleFocused = false
+                }
+                .onChange(of: titleFocused) { _, focused in
+                    if !focused { finishRenaming() }
+                }
+                .onAppear { titleFocused = true }
+        } else {
+            Text(title).font(.largeTitle.bold()).lineLimit(2)
+                .onTapGesture(count: 2) { if local != nil { startRenaming() } }
+                .help(local != nil ? "Double-click to rename" : "")
+        }
+    }
+
+    private func startRenaming() {
+        draftTitle = title
+        renaming = true
+    }
+
+    private func finishRenaming() {
+        guard renaming, let local else { return }
+        model.renameLocalPlaylist(local.id, to: draftTitle)
+        renaming = false
+    }
+
+    /// Icon buttons, each named by its tooltip.
     @ViewBuilder
     private var actions: some View {
         if let artist {
@@ -679,31 +748,53 @@ struct CollectionView: View {
                 model.searchQuery = artist
                 model.open(.search)
             } label: {
-                Label("Find More", systemImage: "magnifyingglass")
+                Image(systemName: "magnifyingglass")
             }
+            .buttonStyle(CircleIconButtonStyle())
+            .help("Find More by \(artist)")
+            .accessibilityLabel("Find More")
         } else {
+            let order = model.order(for: item)
             Menu {
-                Picker("Sort", selection: Binding(get: { model.order(for: item) }, set: { model.setOrder($0, for: item) })) {
+                Picker("Sort", selection: Binding(get: { order }, set: { model.setOrder($0, for: item) })) {
                     ForEach(TrackOrder.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
             } label: {
-                Label(model.order(for: item).label, systemImage: "arrow.up.arrow.down")
+                Image(systemName: "arrow.up.arrow.down")
             }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(CircleIconButtonStyle())
             .fixedSize()
-            .help("Sort the songs")
+            .help("Sort: \(order.label)")
+            .accessibilityLabel("Sort")
+            .accessibilityValue(order.label)
             if let local {
-                Button(role: .destructive) { model.playlistToRemove = local } label: {
-                    Label("Remove", systemImage: "trash")
+                Button(action: startRenaming) {
+                    Image(systemName: "pencil")
                 }
+                .buttonStyle(CircleIconButtonStyle())
+                .disabled(renaming)
+                .help("Rename")
+                .accessibilityLabel("Rename")
+                Button(role: .destructive) { model.playlistToRemove = local } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(CircleIconButtonStyle())
+                .help("Remove Playlist")
+                .accessibilityLabel("Remove Playlist")
             } else {
                 Button {
                     Task { await load(reload: true) }
                 } label: {
-                    Label("Reload", systemImage: "arrow.clockwise")
+                    Image(systemName: "arrow.clockwise")
                 }
+                .buttonStyle(CircleIconButtonStyle())
                 .disabled(loading)
+                .help("Reload")
+                .accessibilityLabel("Reload")
             }
         }
     }

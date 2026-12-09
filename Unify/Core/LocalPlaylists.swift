@@ -40,6 +40,14 @@ final class LocalPlaylists {
         save()
     }
 
+    /// Gives the playlist a new name. A blank name changes nothing.
+    func rename(_ id: String, to name: String) {
+        let name = name.trimmed
+        guard !name.isEmpty, let index = all.firstIndex(where: { $0.id == id }), all[index].name != name else { return }
+        all[index].name = name
+        save()
+    }
+
     /// Puts [tracks] at the end of the playlist, in order, leaving out those it already has.
     func add(_ tracks: [Music], to id: String) {
         guard let index = all.firstIndex(where: { $0.id == id }) else { return }

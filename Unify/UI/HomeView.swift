@@ -250,26 +250,11 @@ private struct PlayCircle: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "play.fill")
-                .font(.system(size: size * 0.4))
         }
-        .buttonStyle(PlayCircleStyle(size: size))
+        .buttonStyle(AccentCircleButtonStyle(size: size))
+        .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
         .help("Play \(title)")
         .accessibilityLabel("Play \(title)")
-    }
-}
-
-/// A dark symbol in a lime circle, deeper lime and a little smaller while pressed.
-private struct PlayCircleStyle: ButtonStyle {
-    let size: CGFloat
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(Theme.onAccent)
-            .frame(width: size, height: size)
-            .background(configuration.isPressed ? Theme.accentDeep : Theme.accent, in: Circle())
-            .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
 

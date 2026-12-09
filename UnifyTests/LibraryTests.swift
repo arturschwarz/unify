@@ -108,6 +108,18 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(model.local.all.map(\.name), ["Road Trip", "New Playlist"])
     }
 
+    func testALocalPlaylistIsRenamedOnItsPageAndOnDisk() {
+        let model = model()
+        let made = model.createLocalPlaylist(named: "Road Trip")
+        model.renameLocalPlaylist(made.id, to: "  Summer  ")
+        XCTAssertEqual(model.local.playlist(made.id)?.name, "Summer")
+        guard case .playlist(let shown) = model.selection else { return XCTFail("the playlist's page stays open") }
+        XCTAssertEqual(shown.title, "Summer", "the open page shows the new name")
+        XCTAssertEqual(LocalPlaylists(file: folder.appendingPathComponent("playlists.json")).playlist(made.id)?.name, "Summer")
+        model.renameLocalPlaylist(made.id, to: "   ")
+        XCTAssertEqual(model.local.playlist(made.id)?.name, "Summer", "a blank name changes nothing")
+    }
+
     func testANewPlaylistCanStartWithSongsWithoutOpening() {
         let model = model()
         let before = model.selection
