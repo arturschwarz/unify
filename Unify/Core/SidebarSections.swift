@@ -2,7 +2,7 @@ import Foundation
 
 /// The sidebar's movable sections. Home and Search stay on top; these follow in the order chosen.
 enum SidebarSection: String, CaseIterable, Identifiable {
-    case spotify, youtubeMusic, soundCloud, local
+    case spotify, youtubeMusic, soundCloud, local, files
 
     var id: String { rawValue }
 
@@ -12,6 +12,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .youtubeMusic: "YouTube Music"
         case .soundCloud: "SoundCloud"
         case .local: "Local Playlists"
+        case .files: "Local Audio Files"
         }
     }
 

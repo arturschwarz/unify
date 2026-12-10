@@ -321,7 +321,7 @@ final class LibraryTests: XCTestCase {
     func testSidebarOrderKeepsEverySectionOnce() {
         XCTAssertEqual(SidebarSection.arranged(from: []), SidebarSection.allCases)
         XCTAssertEqual(SidebarSection.arranged(from: ["local", "bogus", "local", "spotify"]),
-                       [.local, .spotify, .youtubeMusic, .soundCloud])
+                       [.local, .spotify, .youtubeMusic, .soundCloud, .files], "a section new in an update goes last")
     }
 
     func testSidebarMoveSkipsHiddenSections() {

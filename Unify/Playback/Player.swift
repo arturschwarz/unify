@@ -15,6 +15,13 @@ enum PlaybackSource {
     }
 
     static func prepare(_ music: Music) async throws -> Prepared {
+        // An audio file on this Mac plays from wherever it is now.
+        if music.isLocalFile {
+            guard let url = await LocalFiles.shared.url(for: music.id) else {
+                throw LocalFileFailure(message: "The file of “\(music.title)” is no longer on this Mac.")
+            }
+            return Prepared(item: AVPlayerItem(asset: AVURLAsset(url: url)), loader: nil, videoID: nil)
+        }
         // A downloaded song plays from its file, with or without the network.
         if let local = await Downloads.shared.local(for: music.id) {
             return Prepared(item: AVPlayerItem(asset: AVURLAsset(url: local.url)), loader: nil, videoID: local.videoID)

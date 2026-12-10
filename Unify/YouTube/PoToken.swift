@@ -1,5 +1,6 @@
 // Follows the Android app's `potoken` package (GPL-3.0): BotGuard proof-of-origin tokens, minted in a web page.
 import Foundation
+import os
 import WebKit
 
 struct PoTokenFailure: LocalizedError {
@@ -63,8 +64,14 @@ enum PoTokenMessages {
 }
 
 /// One loaded BotGuard: a hidden web page that has run YouTube's challenge, holds an integrity token
-/// and mints tokens from it until that expires. The page can load nothing from the network; Unify sends
-/// the two attestation requests itself.
+/// and mints tokens from it until that expires. Unify sends the two attestation requests itself.
+///
+/// Anonymously the page is a blank one that can load nothing from the network. For the signed-in
+/// account it is the real music.youtube.com with the account's cookies, in a Safari identity that
+/// matches the engine: YouTube's media servers did not accept tokens from the blank page for the
+/// account's web clients and cut each address off after about a minute of media. YouTube's Trusted
+/// Types policy forbids evaluating BotGuard's interpreter in the page's own script world, so it runs
+/// in an isolated world, which shares the page's document, address and cookies.
 @MainActor
 final class PoTokenPage {
     /// Sends one attestation request (`Create` or `GenerateIT`) with its body.
@@ -74,21 +81,39 @@ final class PoTokenPage {
     private nonisolated static let attestationKey = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"
     private nonisolated static let userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
 
+    private nonisolated static let log = Logger(subsystem: "in.unify.mac", category: "playback")
+    private nonisolated static let safariAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    /// Where the signed-in page's BotGuard runs.
+    private static let world = WKContentWorld.world(name: "unify.potoken")
+
     private let webView: WKWebView
+    private let contentWorld: WKContentWorld
     private(set) var expires = Date.distantPast
 
-    private init(webView: WKWebView) {
+    private init(webView: WKWebView, contentWorld: WKContentWorld) {
         self.webView = webView
+        self.contentWorld = contentWorld
     }
 
     var expired: Bool { Date() >= expires }
 
-    nonisolated static let youtube: Service = { endpoint, body in
-        let request = HTTP.request(URL(string: "https://www.youtube.com/api/jnn/v1/\(endpoint)")!, method: "POST", headers: [
-            "User-Agent": userAgent, "Accept": "application/json", "Content-Type": "application/json+protobuf",
-            "x-goog-api-key": attestationKey, "x-user-agent": "grpc-web-javascript/0.1",
-        ], body: try JSONSerialization.data(withJSONObject: body))
-        return try await HTTP.data(request, "YouTube attestation").0
+    nonisolated static let youtube: Service = service(userAgent: userAgent)
+
+    /// The attestation service, asked with [userAgent]: the page's own.
+    nonisolated static func service(userAgent: String) -> Service {
+        { endpoint, body in
+            let request = HTTP.request(URL(string: "https://www.youtube.com/api/jnn/v1/\(endpoint)")!, method: "POST", headers: [
+                "User-Agent": userAgent, "Accept": "application/json", "Content-Type": "application/json+protobuf",
+                "x-goog-api-key": attestationKey, "x-user-agent": "grpc-web-javascript/0.1",
+            ], body: try JSONSerialization.data(withJSONObject: body))
+            return try await HTTP.data(request, "YouTube attestation").0
+        }
+    }
+
+    /// A page for [cookie]'s account (the real music.youtube.com), or the blank anonymous page without one.
+    static func load(cookie: String?) async throws -> PoTokenPage {
+        if let cookie { return try await loadSignedIn(cookie: cookie) }
+        return try await load()
     }
 
     static func load(service: Service = PoTokenPage.youtube) async throws -> PoTokenPage {
@@ -100,11 +125,57 @@ final class PoTokenPage {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.customUserAgent = userAgent
         webView.loadHTMLString(PoTokenHTML.page, baseURL: URL(string: "https://www.youtube.com"))
-        let page = PoTokenPage(webView: webView)
+        let page = PoTokenPage(webView: webView, contentWorld: .page)
         try await page.waitForScript()
+        try await page.attest(service: service)
+        return page
+    }
 
-        let challenge = try PoTokenMessages.challenge(try await service("Create", [requestKey]))
-        let response = try await page.call("""
+    /// The real music.youtube.com, signed in with [cookie]. The cookies live in this page's memory only.
+    static func loadSignedIn(cookie: String) async throws -> PoTokenPage {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        // The page must not play anything.
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        let store = configuration.websiteDataStore.httpCookieStore
+        let cookies = pageCookies(cookie)
+        for cookie in cookies { await store.setCookie(cookie) }
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: configuration)
+        webView.customUserAgent = safariAgent
+        webView.load(URLRequest(url: URL(string: "https://music.youtube.com/")!))
+        let page = PoTokenPage(webView: webView, contentWorld: world)
+        try await page.waitForSite()
+        let helpers = PoTokenHTML.page.components(separatedBy: "<script>")[1].components(separatedBy: "</script>")[0]
+        _ = try await page.call(helpers + """
+
+            window.runBotGuard = runBotGuard;
+            window.createPoTokenMinter = createPoTokenMinter;
+            window.obtainPoToken = obtainPoToken;
+            return true;
+            """, [:])
+        try await page.attest(service: service(userAgent: safariAgent))
+        Self.log.notice("token page: signed-in YouTube Music ready, \(cookies.count, privacy: .public) cookies")
+        return page
+    }
+
+    /// The cookies of a `Cookie` header for youtube.com, with the EU consent answered if it is not:
+    /// otherwise the page would be the consent form.
+    nonisolated static func pageCookies(_ header: String) -> [HTTPCookie] {
+        var pairs = header.split(separator: ";").compactMap { part -> (String, String)? in
+            let pieces = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard pieces.count == 2, !pieces[0].isEmpty else { return nil }
+            return (pieces[0], pieces[1])
+        }
+        if !pairs.contains(where: { $0.0 == "SOCS" || $0.0 == "CONSENT" }) { pairs.append(("SOCS", "CAI")) }
+        return pairs.compactMap { name, value in
+            HTTPCookie(properties: [.domain: ".youtube.com", .path: "/", .name: name, .value: value, .secure: "TRUE"])
+        }
+    }
+
+    /// Runs YouTube's challenge and keeps the integrity token, which tokens are minted from.
+    private func attest(service: Service) async throws {
+        let challenge = try PoTokenMessages.challenge(try await service("Create", [Self.requestKey]))
+        let response = try await call("""
             const result = await runBotGuard({
                 interpreterJavascript: { privateDoNotAccessOrElseSafeScriptWrappedValue: interpreter },
                 program: program, globalName: globalName });
@@ -112,12 +183,11 @@ final class PoTokenPage {
             return result.botguardResponse;
             """, ["interpreter": challenge.interpreter, "program": challenge.program, "globalName": challenge.globalName])
         guard let botguard = response as? String else { throw PoTokenFailure(message: "BotGuard gave no answer.") }
-        let integrity = try PoTokenMessages.integrity(try await service("GenerateIT", [requestKey, botguard]))
-        _ = try await page.call("await createPoTokenMinter(window.webPoSignalOutput, new Uint8Array(token)); return true;",
-                                ["token": integrity.token.map(Int.init)])
+        let integrity = try PoTokenMessages.integrity(try await service("GenerateIT", [Self.requestKey, botguard]))
+        _ = try await call("await createPoTokenMinter(window.webPoSignalOutput, new Uint8Array(token)); return true;",
+                           ["token": integrity.token.map(Int.init)])
         // Ten minutes of margin.
-        page.expires = Date().addingTimeInterval(integrity.lifetime - 600)
-        return page
+        expires = Date().addingTimeInterval(integrity.lifetime - 600)
     }
 
     /// A token bound to [identifier]: a video id or a visitor identity.
@@ -126,6 +196,17 @@ final class PoTokenPage {
                                     ["identifier": identifier.utf8.map(Int.init)])
         guard let numbers = result as? [NSNumber], !numbers.isEmpty else { throw PoTokenFailure(message: "No token was minted.") }
         return PoTokenMessages.token(numbers.map(\.uint8Value))
+    }
+
+    /// Waits for music.youtube.com itself to have loaded, not a consent or sign-in page.
+    private func waitForSite() async throws {
+        for _ in 0..<150 {
+            let state = (try? await webView.evaluateJavaScript("document.readyState + ' ' + location.host")) as? String
+            if state == "complete music.youtube.com" { return }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        let address = webView.url?.host ?? "nothing"
+        throw PoTokenFailure(message: "YouTube Music did not load for the token page (it showed \(address)).")
     }
 
     private func waitForScript() async throws {
@@ -146,7 +227,7 @@ final class PoTokenPage {
                 finished = true
                 continuation.resume(with: result)
             }
-            webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
+            webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: contentWorld) { result in
                 finish(result.map { $0 as Any? })
             }
             Task { @MainActor in
@@ -170,34 +251,39 @@ final class PoTokens {
         let session: String
     }
 
-    private let load: () async throws -> PoTokenPage
-    private var current: (visitor: String, loading: Task<(PoTokenPage, String), Error>)?
+    /// Loads a page: for the account whose cookie is given, or the anonymous one.
+    private let load: (_ cookie: String?) async throws -> PoTokenPage
+    private var current: (visitor: String, signedIn: Bool, loading: Task<(PoTokenPage, String), Error>)?
 
-    init(load: @escaping () async throws -> PoTokenPage = { try await PoTokenPage.load() }) {
+    init(load: @escaping (_ cookie: String?) async throws -> PoTokenPage = { try await PoTokenPage.load(cookie: $0) }) {
         self.load = load
     }
 
-    func pair(videoID: String, visitor: String) async throws -> Pair {
-        let (page, session, fresh) = try await ready(visitor)
+    /// Tokens for [videoID] and [visitor]; with the account's [cookie], minted on the signed-in page.
+    func pair(videoID: String, visitor: String, cookie: String? = nil) async throws -> Pair {
+        let (page, session, fresh) = try await ready(visitor, cookie: cookie)
         do {
             return Pair(video: try await page.mint(videoID), session: session)
         } catch where !fresh {
             // An old page may have died: one more try on a new one.
             current = nil
-            let (page, session, _) = try await ready(visitor)
+            let (page, session, _) = try await ready(visitor, cookie: cookie)
             return Pair(video: try await page.mint(videoID), session: session)
         }
     }
 
-    private func ready(_ visitor: String) async throws -> (PoTokenPage, String, fresh: Bool) {
-        if let current, current.visitor == visitor, let (page, session) = try? await current.loading.value, !page.expired {
+    private func ready(_ visitor: String, cookie: String?) async throws -> (PoTokenPage, String, fresh: Bool) {
+        let signedIn = cookie != nil
+        if let current, current.visitor == visitor, current.signedIn == signedIn,
+           let (page, session) = try? await current.loading.value, !page.expired {
             return (page, session, false)
         }
+        let load = self.load
         let loading = Task { () -> (PoTokenPage, String) in
-            let page = try await load()
+            let page = try await load(cookie)
             return (page, try await page.mint(visitor))
         }
-        current = (visitor, loading)
+        current = (visitor, signedIn, loading)
         let (page, session) = try await loading.value
         return (page, session, true)
     }

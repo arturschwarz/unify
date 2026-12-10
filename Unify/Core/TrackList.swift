@@ -42,3 +42,18 @@ struct TrackList: Equatable {
         }
     }
 }
+
+/// Searching within a list of tracks.
+enum TrackSearch {
+    /// The places in [tracks] of those whose title, artist or album hold every word of [query],
+    /// ignoring case and accents; all of them for an empty query.
+    static func places(in tracks: [Music], matching query: String) -> [Int] {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return Array(tracks.indices) }
+        return tracks.indices.filter { index in
+            let track = tracks[index]
+            let text = [track.title, track.subtitle, track.album].joined(separator: " ")
+            return words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        }
+    }
+}

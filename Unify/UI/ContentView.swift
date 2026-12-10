@@ -98,6 +98,21 @@ struct ContentView: View {
         } message: { _ in
             Text("It is removed from this Mac. If it came from a CSV file, that file is not touched.")
         }
+        .confirmationDialog(model.localFilesToRemove?.count == 1 ? "Remove “\(model.localFilesToRemove?.first?.title ?? "")” from Unify?"
+                                : "Remove \(model.localFilesToRemove?.count ?? 0) files from Unify?",
+                            isPresented: Binding(get: { model.localFilesToRemove != nil }, set: { if !$0 { model.localFilesToRemove = nil } }),
+                            presenting: model.localFilesToRemove) { files in
+            Button("Remove", role: .destructive) { model.removeLocalFiles(files) }
+        } message: { _ in
+            Text("They are taken out of Local Audio Files and your local playlists. The files stay on this Mac.")
+        }
+        .confirmationDialog("Remove the folder “\(model.localFolderToRemove?.title ?? "")” from Unify?",
+                            isPresented: Binding(get: { model.localFolderToRemove != nil }, set: { if !$0 { model.localFolderToRemove = nil } }),
+                            presenting: model.localFolderToRemove) { folder in
+            Button("Remove Folder", role: .destructive) { model.removeLocalFolder(folder.id) }
+        } message: { _ in
+            Text("Its songs are taken out of Local Audio Files and your local playlists. The folder and its files stay on this Mac.")
+        }
         .sheet(item: $model.addingToPlaylist) { addition in
             AddToPlaylistView(addition: addition)
         }
@@ -199,6 +214,14 @@ struct SidebarView: View {
                     Button("Rename…") { model.playlistToRename = playlist }
                     Button("Remove Playlist…", role: .destructive) { model.playlistToRemove = playlist }
                 }
+                if case .localFolder(let id) = item, id != LocalFileIDs.addedFiles {
+                    Divider()
+                    Button("Show in Finder") {
+                        if let url = LocalFiles.shared.url(ofFolder: id) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
+                    Button("Search the Folder Again") { Task { await model.rescanLocalFolder(id) } }
+                    Button("Remove Folder…", role: .destructive) { model.localFolderToRemove = LocalFiles.shared.music(of: id) }
+                }
             }
         } primaryAction: { items in
             if let item = items.first { model.play(item) }
@@ -286,6 +309,15 @@ struct SidebarView: View {
             playlists(model.soundCloudPlaylists, in: .soundCloud, error: model.libraryErrors[.soundCloud])
         case .local:
             playlists(model.local.all.map(\.music), in: .local, error: nil)
+        case .files:
+            // Added Files once it has songs, or while there is nothing else to show.
+            let files = LocalFiles.shared
+            if !files.files(in: LocalFileIDs.addedFiles).isEmpty || files.folders.isEmpty {
+                row(LocalFiles.addedFilesName, item: .localFolder(LocalFileIDs.addedFiles)) { SymbolTile.localFolder(LocalFileIDs.addedFiles) }
+            }
+            ForEach(files.folders) { folder in
+                row(folder.name, item: .localFolder(folder.id)) { SymbolTile.localFolder(folder.id) }
+            }
         }
     }
 
@@ -311,6 +343,16 @@ struct SidebarView: View {
                 }
                 .buttonStyle(SidebarIconButtonStyle())
                 .help("New Playlist")
+            } else if section == .files {
+                Button {
+                    LocalFilePanel.choose(message: "Choose folders to add to Local Audio Files, or songs for Added Files.") { urls in
+                        model.addLocalFiles(urls)
+                    }
+                } label: {
+                    Image(systemName: "plus").font(.body.weight(.medium))
+                }
+                .buttonStyle(SidebarIconButtonStyle())
+                .help("Add Folders or Files…")
             }
         }
             .padding(.vertical, 3)
@@ -339,8 +381,8 @@ struct SidebarView: View {
                     .disabled(section == shown.first)
                 Button("Move to Bottom") { model.moveSidebarSection(section, to: .down) }
                     .disabled(section == shown.last)
-                // Local playlists belong to no account.
-                if section != .local {
+                // Local playlists and files belong to no account.
+                if section != .local, section != .files {
                     Divider()
                     Button("Account Settings…") { model.open(.accounts) }
                 }
@@ -397,7 +439,9 @@ struct SidebarView: View {
         case .youtubeMusic: model.youtubePlaylists.count
         case .soundCloud: model.soundCloudPlaylists.count
         case .local: model.local.all.count
+        case .files: LocalFiles.shared.folders.count
         }
+        if section == .files { return count == 1 ? "1 folder" : "\(count) folders" }
         return count == 1 ? "1 playlist" : "\(count) playlists"
     }
 
@@ -574,6 +618,34 @@ struct SidebarRow<Icon: View>: View {
 }
 
 /// A symbol on a gradient, sized like a cover, for lists without artwork of their own.
+extension SymbolTile {
+    /// A Local Audio Files folder: a folder for one added from this Mac, a note for Added Files, on the
+    /// theme's lime.
+    static func localFolder(_ id: String, size: CGFloat = sidebarArtworkSize) -> SymbolTile {
+        SymbolTile(symbol: id == LocalFileIDs.addedFiles ? "music.note" : "folder.fill", colors: [Theme.accent, Theme.accentDeep],
+                   size: size, glyph: Theme.onAccent)
+    }
+}
+
+/// The open panel for Local Audio Files: songs and folders, several at once.
+enum LocalFilePanel {
+    @MainActor
+    static func choose(message: String, then add: @escaping ([URL]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        // Folders must be allowed as a type of their own: otherwise "Add" on a folder opens it instead
+        // of choosing it.
+        panel.allowedContentTypes = [.audio, .folder]
+        panel.prompt = "Add"
+        panel.message = message
+        panel.begin { response in
+            if response == .OK { add(panel.urls) }
+        }
+    }
+}
+
 struct SymbolTile: View {
     let symbol: String
     let colors: [Color]
@@ -601,6 +673,10 @@ struct DetailView: View {
         case .accounts: AccountsView()
         case .spotifyLiked: collection(title: "Liked Songs", subtitle: "Spotify", cover: [])
         case .soundCloudLikes: collection(title: "Likes", subtitle: "SoundCloud", cover: [])
+        case .localFolder(let id):
+            collection(title: LocalFiles.shared.name(of: id),
+                       subtitle: LocalFiles.shared.folder(id).map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "Local Audio Files",
+                       cover: [])
         case .playlist(let playlist):
             // A local playlist's name can change while its page is open.
             collection(title: model.local.playlist(playlist.id)?.name ?? playlist.title,
@@ -643,6 +719,10 @@ struct CollectionView: View {
     @State private var renaming = false
     @State private var draftTitle = ""
     @FocusState private var titleFocused: Bool
+    /// Searching within the list: the field is open, and what it holds.
+    @State private var searching = false
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
 
     private var local: Music? {
         if case .playlist(let playlist) = item, playlist.source == .local { return playlist }
@@ -654,9 +734,36 @@ struct CollectionView: View {
         return nil
     }
 
+    /// The Local Audio Files folder shown: an added folder or Added Files.
+    private var folder: String? {
+        if case .localFolder(let id) = item { return id }
+        return nil
+    }
+
+    /// A folder added from this Mac (not Added Files): its songs are what is in it on disk.
+    private var diskFolder: String? { folder.flatMap { $0 == LocalFileIDs.addedFiles ? nil : $0 } }
+
+    /// Lists that take audio files chosen or dropped: Added Files and the local playlists. Folders
+    /// among them are added as folders of their own.
+    private var takesFiles: Bool { folder == LocalFileIDs.addedFiles || local != nil }
+
+    /// Chooses audio files or folders to add here.
+    private func chooseFiles() {
+        let target = local?.id
+        LocalFilePanel.choose(message: local == nil
+            ? "Choose folders to add to Local Audio Files, or songs for Added Files."
+            : "Choose songs or folders to add to “\(title)”. They are added to Local Audio Files too.") { urls in
+            model.addLocalFiles(urls, to: target)
+        }
+    }
+
     var body: some View {
         let list = model.cachedList(for: item) ?? loaded
-        let tracks = list.ordered(model.order(for: item))
+        let ordered = list.ordered(model.order(for: item))
+        // The songs shown: all of them, or those the search finds, with their places in the whole list.
+        let places = TrackSearch.places(in: ordered, matching: query)
+        let tracks = places.map { ordered[$0] }
+        let filtering = places.count != ordered.count || !query.trimmed.isEmpty
         let context = model.context(for: item)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom, spacing: 16) {
@@ -664,7 +771,8 @@ struct CollectionView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
                     titleView
-                    Text(loading ? "Loading…" : formatSongCount(tracks.count)).font(.subheadline).foregroundStyle(.secondary)
+                    Text(loading ? "Loading…" : filtering ? "\(tracks.count) of \(formatSongCount(ordered.count))" : formatSongCount(ordered.count))
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             }
@@ -692,7 +800,10 @@ struct CollectionView: View {
                 .help("Shuffle")
                 .accessibilityLabel("Shuffle")
                 Spacer(minLength: 12)
-                HStack(spacing: 4) { actions }
+                HStack(spacing: 4) {
+                    if artist == nil { searchControl }
+                    actions
+                }
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 12)
@@ -700,9 +811,104 @@ struct CollectionView: View {
             if let error {
                 Text(error).foregroundStyle(.red).padding(.horizontal, 20).padding(.bottom, 8)
             }
-            TrackTable(tracks: tracks, context: context)
+            if folder != nil, ordered.isEmpty, !loading {
+                Group {
+                    if diskFolder != nil {
+                        ContentUnavailableView("No Audio Files", systemImage: "folder",
+                                               description: Text("This folder holds no songs that can play on this Mac."))
+                    } else {
+                        ContentUnavailableView {
+                            Label("No Added Files", systemImage: "music.note")
+                        } description: {
+                            Text("Add a folder to list the songs in it, or add songs on their own: they play from where they are, without a connection.")
+                        } actions: {
+                            Button("Add Folders or Files…", action: chooseFiles)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if filtering, tracks.isEmpty {
+                ContentUnavailableView.search(text: query.trimmed)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                TrackTable(tracks: tracks, context: context, places: filtering ? places : nil, listed: ordered)
+            }
         }
-        .task { await load(reload: false) }
+        // ⌘F searches the list.
+        .background {
+            Button("Search in List") { openSearch() }
+                .keyboardShortcut("f", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .disabled(artist != nil)
+        }
+        // Files dropped on Local Audio Files or a local playlist are added to it.
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            guard takesFiles, !files.isEmpty else { return false }
+            model.addLocalFiles(files, to: local?.id)
+            return true
+        }
+        .task {
+            // An added folder is searched again each time its page opens.
+            if let diskFolder {
+                loading = true
+                await model.rescanLocalFolder(diskFolder)
+                loading = false
+            }
+            await load(reload: false)
+        }
+    }
+
+    /// The magnifier among the list's icons; clicked, it opens into a field that narrows the list to
+    /// the songs whose title, artist or album hold what is typed. Its close button or Escape closes it
+    /// and shows the whole list again; so does clicking away while it is empty.
+    @ViewBuilder
+    private var searchControl: some View {
+        if searching {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search in \(title)", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onExitCommand(perform: closeSearch)
+                    .onChange(of: searchFocused) { _, focused in
+                        if !focused, query.trimmed.isEmpty { closeSearch() }
+                    }
+                // Closes the search, and shows the whole list again.
+                Button(action: closeSearch) {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Close Search")
+                .accessibilityLabel("Close Search")
+            }
+            .font(.callout)
+            .padding(.horizontal, 10)
+            .frame(width: 240, height: 30)
+            .background(Capsule().fill(Theme.card))
+            .overlay(Capsule().strokeBorder(searchFocused ? Theme.ink.opacity(0.7) : .clear, lineWidth: 1))
+            .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .trailing)))
+        } else {
+            Button(action: openSearch) {
+                Image(systemName: "magnifyingglass")
+            }
+            .buttonStyle(CircleIconButtonStyle())
+            .help("Search in List (⌘F)")
+            .accessibilityLabel("Search in List")
+            .transition(.opacity)
+        }
+    }
+
+    private func openSearch() {
+        withAnimation(.easeOut(duration: 0.18)) { searching = true }
+        searchFocused = true
+    }
+
+    private func closeSearch() {
+        query = ""
+        searchFocused = false
+        withAnimation(.easeOut(duration: 0.18)) { searching = false }
     }
 
     /// The list's name. A local playlist's is renamed in place: double-click it or use the pencil,
@@ -724,9 +930,20 @@ struct CollectionView: View {
                 }
                 .onAppear { titleFocused = true }
         } else {
-            Text(title).font(.largeTitle.bold()).lineLimit(2)
-                .onTapGesture(count: 2) { if local != nil { startRenaming() } }
-                .help(local != nil ? "Double-click to rename" : "")
+            // A local playlist's pencil sits right after its name.
+            HStack(alignment: .center, spacing: 6) {
+                Text(title).font(.largeTitle.bold()).lineLimit(2)
+                    .onTapGesture(count: 2) { if local != nil { startRenaming() } }
+                    .help(local != nil ? "Double-click to rename" : "")
+                if local != nil {
+                    Button(action: startRenaming) {
+                        Image(systemName: "pencil")
+                    }
+                    .buttonStyle(CircleIconButtonStyle(size: 28))
+                    .help("Rename")
+                    .accessibilityLabel("Rename")
+                }
+            }
         }
     }
 
@@ -756,6 +973,24 @@ struct CollectionView: View {
             .help("Find More by \(artist)")
             .accessibilityLabel("Find More")
         } else {
+            if takesFiles {
+                Button(action: chooseFiles) {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(CircleIconButtonStyle())
+                .help(local == nil ? "Add Folders or Files…" : "Add Files…")
+                .accessibilityLabel("Add Files")
+            }
+            if let diskFolder {
+                Button {
+                    if let url = LocalFiles.shared.url(ofFolder: diskFolder) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(CircleIconButtonStyle())
+                .help("Show in Finder")
+                .accessibilityLabel("Show in Finder")
+            }
             let order = model.order(for: item)
             Menu {
                 Picker("Sort", selection: Binding(get: { order }, set: { model.setOrder($0, for: item) })) {
@@ -777,20 +1012,33 @@ struct CollectionView: View {
                 DownloadButton(item: item, title: title)
             }
             if let local {
-                Button(action: startRenaming) {
-                    Image(systemName: "pencil")
-                }
-                .buttonStyle(CircleIconButtonStyle())
-                .disabled(renaming)
-                .help("Rename")
-                .accessibilityLabel("Rename")
                 Button(role: .destructive) { model.playlistToRemove = local } label: {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(CircleIconButtonStyle())
                 .help("Remove Playlist")
                 .accessibilityLabel("Remove Playlist")
-            } else {
+            } else if let diskFolder {
+                Button {
+                    Task {
+                        loading = true
+                        await model.rescanLocalFolder(diskFolder)
+                        loading = false
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(CircleIconButtonStyle())
+                .disabled(loading)
+                .help("Search the Folder Again")
+                .accessibilityLabel("Search the Folder Again")
+                Button(role: .destructive) { model.localFolderToRemove = model.context(for: item) } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(CircleIconButtonStyle())
+                .help("Remove Folder")
+                .accessibilityLabel("Remove Folder")
+            } else if folder == nil {
                 Button {
                     Task { await load(reload: true) }
                 } label: {

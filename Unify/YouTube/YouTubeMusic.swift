@@ -413,6 +413,8 @@ actor YouTubeMusic {
         let cookie: String
         let script: String
         let identity: String?
+        /// The video-bound token minted with the one the request carried, for the stream addresses.
+        let streamToken: String?
     }
 
     private func accountStream(_ videoID: String, media: YouTubeMedia = .audio, excluding excluded: Set<String>) async throws -> YouTubeStream {
@@ -425,9 +427,13 @@ actor YouTubeMusic {
         let solutions = try await YouTubeSolver.shared.solve(
             playerScript: answer.script, n: scrambled.n.map { [$0] } ?? [], signatures: scrambled.signature.map { [$0] } ?? [])
         guard var address = scrambled.solved(solutions) else { throw YouTubeFailure(message: "The address could not be unscrambled.") }
-        if client.needsStreamToken, let identity = answer.identity {
-            let token = try await PoTokens.shared.pair(videoID: videoID, visitor: identity).video
-            address = Self.adding(streamToken: token, to: address)
+        if client.needsStreamToken {
+            var token = answer.streamToken
+            if token == nil, let identity = answer.identity {
+                token = try await PoTokens.shared.pair(videoID: videoID, visitor: identity,
+                                                       cookie: await YouTubeAccount.shared.pageCookie).video
+            }
+            if let token { address = Self.adding(streamToken: token, to: address) }
         }
         // The account's cookie goes to YouTube's media servers only.
         guard let url = URL(string: address), url.scheme == "https", url.host?.hasSuffix(".googlevideo.com") == true else {
@@ -462,19 +468,35 @@ actor YouTubeMusic {
         var identity = await YouTubeAccount.shared.visitorData ?? visitor
         if identity == nil { identity = await mintVisitor() }
         var last: Error = YouTubeFailure(message: "No client could open this track with your account.")
+        // As the Android app does: the web clients' request carries the visitor-bound token, and the
+        // stream addresses the video-bound one minted with it. Without the first, YouTube serves an
+        // address only for about the first minute of the media.
+        var tokens: PoTokens.Pair?
+        var minted = false
         for client in YouTubeClient.account where !excluded.contains(client.name) {
             do {
+                if client.needsStreamToken, !minted, let identity {
+                    minted = true
+                    do {
+                        tokens = try await PoTokens.shared.pair(videoID: videoID, visitor: identity,
+                                                                cookie: await YouTubeAccount.shared.pageCookie)
+                    } catch {
+                        Self.log.notice("account: no proof-of-origin token: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+                let token = client.needsStreamToken ? tokens : nil
                 let (response, cookie) = try await YouTubeAccount.shared.player(
-                    videoID, client: client, signatureTimestamp: timestamp, visitorData: identity)
+                    videoID, client: client, signatureTimestamp: timestamp, visitorData: identity, poToken: token?.session)
                 let status = response.object("playabilityStatus")
                 let formats = YouTubeMedia.audio.formats(response).filter { ScrambledAddress($0) != nil }
-                let outcome = "\(client.name): \(status?.string("status") ?? "?") \(status?.string("reason") ?? ""), \(formats.count) audio formats"
+                let outcome = "\(client.name): \(status?.string("status") ?? "?") \(status?.string("reason") ?? ""), \(formats.count) audio formats, request token \(token != nil)"
                 Self.log.notice("account \(outcome, privacy: .public)")
                 guard status?.string("status") == "OK", !formats.isEmpty else {
                     throw YouTubeFailure(message: status?.string("reason") ?? "\(client.name) gave no audio address.",
                                          status: status?.string("status"))
                 }
-                return AccountAnswer(response: response, client: client, cookie: cookie, script: script, identity: identity)
+                return AccountAnswer(response: response, client: client, cookie: cookie, script: script, identity: identity,
+                                     streamToken: token?.video)
             } catch {
                 last = error
             }

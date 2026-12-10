@@ -17,6 +17,14 @@ enum VideoSync {
     static let inStep = 0.04
     /// The head start a jump gives the picture to load before the audio reaches it.
     static let firstLead = 0.5
+    /// A seek of the picture not finished by then is cancelled and made again: AVFoundation sometimes
+    /// never finishes one, and nothing else would move the picture again. (Measured live, a seek
+    /// takes up to about 0.2 s.)
+    static let seekTimeout = 2.0
+    /// Seeks cancelled one after another before the picture is loaded again.
+    static let stalledSeeksBeforeReload = 2
+    /// Reloads of one video before it counts as unreadable.
+    static let maxReloads = 3
 
     /// [drift] is how far the picture is ahead of the audio, in seconds (negative: behind).
     static func correction(drift: Double, playing: Bool) -> Correction {
@@ -37,9 +45,15 @@ struct VideoPreference {
     /// Loaded as the track plays, so the large player opens on it.
     var preloads: Bool { byDefault && source == .youtubeMusic }
     var shows: Bool { choice ?? preloads }
+    /// The menu bar player plays any track's video behind its controls, unless the cover was chosen
+    /// for this track.
+    var showsInMenuBar: Bool { choice ?? true }
 
-    /// Without the setting the picture is read only while the large player shows it.
-    func loads(playerOnScreen: Bool) -> Bool { preloads || (playerOnScreen && shows) }
+    /// Without the setting the picture is read only while the large player or the menu bar player
+    /// shows it.
+    func loads(playerOnScreen: Bool, menuBarShown: Bool = false) -> Bool {
+        preloads || (playerOnScreen && shows) || (menuBarShown && showsInMenuBar)
+    }
 }
 
 /// The music video of the track playing: a second, silent AVPlayer that follows the audio player. The
@@ -57,6 +71,9 @@ final class MusicVideo {
     private(set) var failed = false
     /// The picture's width over its height.
     private(set) var aspect: Double = 16.0 / 9
+    /// The part of the frame that is picture and not black bars baked into the video, as fractions
+    /// of the frame with the origin at the top left. The whole frame until measured.
+    private(set) var content = VideoBars.wholeFrame
 
     /// Made on first use: SwiftUI creates spare instances of a view's state and drops them.
     @ObservationIgnored private(set) lazy var engine: AVPlayer = {
@@ -72,6 +89,15 @@ final class MusicVideo {
     @ObservationIgnored private var playlist: YouTubeVideoPlaylist?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var seeking = false
+    /// Counts the seeks, so a seek's completion and its watchdog only act for the latest one.
+    @ObservationIgnored private var seekNumber = 0
+    @ObservationIgnored private var stalledSeeks = 0
+    /// Set when seeks keep stalling: the item is let go and the picture loaded again.
+    @ObservationIgnored private var wedged = false
+    /// Seeks the picture exactly. Tests replace it with seeks that never finish.
+    @ObservationIgnored var seekPicture: (AVPlayer, CMTime, @escaping @Sendable (Bool) -> Void) -> Void = { player, time, done in
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: done)
+    }
     /// A scheduled start of the picture: the audio time it was scheduled at, and the one it waits for.
     @ObservationIgnored private var scheduled: ClosedRange<Double>?
     @ObservationIgnored private var lead = VideoSync.firstLead
@@ -79,6 +105,11 @@ final class MusicVideo {
     /// Videos that could not be opened: not tried again, so their cover is there from the start.
     @ObservationIgnored private var unavailable = Set<String>()
     @ObservationIgnored private var following: Task<Void, Never>?
+    /// Takes the decoded frames, which are also measured for black bars.
+    @ObservationIgnored private var output: AVPlayerItemVideoOutput?
+    /// Everything found lit in the frames measured so far; nil until a frame has been read.
+    @ObservationIgnored private(set) var lit: CGRect?
+    @ObservationIgnored private var lastMeasure = Date.distantPast
 
     /// Keeps the picture of [videoID] (nil for none) with the player [audio] gives, in place of
     /// whatever was followed before. Asking again for the same video changes nothing. The player is
@@ -109,6 +140,7 @@ final class MusicVideo {
               attempt == generation, !Task.isCancelled else { return }
         let media = YouTubeMedia.video(maxHeight: Self.maxHeight)
         var refused = Set<String>()
+        var reloads = 0
         // A picture the CDN refuses is asked for again through another client.
         while refused.count < 3 {
             let stream: YouTubeStream
@@ -126,12 +158,23 @@ final class MusicVideo {
                 item.preferredForwardBufferDuration = 10
                 // Something has to take the frames while no player shows them: without it a seek in a
                 // playlist never reports completion, and the picture would not be ready in time.
-                item.add(AVPlayerItemVideoOutput())
+                // Luma in its own plane, which the bar measure reads.
+                let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                ])
+                item.add(output)
+                self.output = output
                 self.playlist = playlist
                 engine.replaceCurrentItem(with: item)
-                while !Task.isCancelled, attempt == generation, item.status != .failed {
+                while !Task.isCancelled, attempt == generation, item.status != .failed, !wedged {
                     if item.status == .readyToPlay { step(item, audio(), visible: visible()) }
                     try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if wedged, attempt == generation, !Task.isCancelled, reloads < VideoSync.maxReloads {
+                    reloads += 1
+                    Self.log.notice("music video seeks keep stalling: loading the picture again (\(reloads, privacy: .public))")
+                    stopPicture()
+                    continue
                 }
                 guard attempt == generation, !Task.isCancelled else { break }
                 Self.log.notice("music video picture refused or unreadable via \(stream.client, privacy: .public): \(item.error?.localizedDescription ?? "no reason", privacy: .public)")
@@ -159,13 +202,34 @@ final class MusicVideo {
         ready = false
         failed = false
         seeking = false
+        seekNumber += 1
+        stalledSeeks = 0
+        wedged = false
         scheduled = nil
         lead = VideoSync.firstLead
+        output = nil
+        lit = nil
+        lastMeasure = .distantPast
+        content = VideoBars.wholeFrame
+    }
+
+    /// Finds the black bars in the frame on show, about once a second. Each frame can only widen what
+    /// counts as picture, so a dark scene does not crop into the picture.
+    private func measureBars(_ item: AVPlayerItem) {
+        guard ready, let output, Date().timeIntervalSince(lastMeasure) >= 1 else { return }
+        lastMeasure = Date()
+        guard let buffer = output.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil),
+              let found = VideoBars.lit(in: buffer) else { return }
+        let merged = lit.map { $0.union(found) } ?? found
+        lit = merged
+        let measured = VideoBars.content(lit: merged)
+        if measured != content { content = measured }
     }
 
     private func step(_ item: AVPlayerItem, _ audio: AVPlayer, visible: Bool) {
         let size = item.presentationSize
         if size.width > 0, size.height > 0 { aspect = size.width / size.height }
+        measureBars(item)
         guard !seeking else { return }
         // Unseen, or ahead of the audio: one seek puts a frame there to show, then the picture waits.
         guard visible, audio.currentItem != nil else {
@@ -201,15 +265,18 @@ final class MusicVideo {
     /// Seeks a little past the audio and starts the picture at the moment the audio gets there.
     private func jump(to audioTime: Double, following audio: AVPlayer, playing: Bool) {
         seeking = true
+        seekNumber += 1
+        let number = seekNumber
         let attempt = generation
         let target = playing ? audioTime + lead : audioTime
         let time = CMTime(seconds: target, preferredTimescale: 600)
         engine.pause()
-        engine.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        seekPicture(engine, time) { [weak self] finished in
             Task { @MainActor in
-                guard let self, attempt == self.generation else { return }
+                guard let self, attempt == self.generation, number == self.seekNumber else { return }
                 self.seeking = false
                 guard finished, self.engine.currentItem?.status == .readyToPlay else { return }
+                self.stalledSeeks = 0
                 self.ready = true
                 guard playing, audio.timeControlStatus == .playing else { return }
                 let now = audio.currentTime().seconds
@@ -227,5 +294,91 @@ final class MusicVideo {
                 self.engine.play()
             }
         }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(VideoSync.seekTimeout * 1_000_000_000))
+            guard let self, attempt == self.generation, number == self.seekNumber, self.seeking else { return }
+            self.stalledSeeks += 1
+            Self.log.notice("music video seek unfinished after \(VideoSync.seekTimeout, privacy: .public) s: cancelled (\(self.stalledSeeks, privacy: .public) in a row)")
+            // Its completion, if it ever comes, changes nothing: the next step seeks again.
+            self.seekNumber += 1
+            self.engine.currentItem?.cancelPendingSeeks()
+            self.seeking = false
+            if self.stalledSeeks >= VideoSync.stalledSeeksBeforeReload { self.wedged = true }
+        }
+    }
+}
+
+/// Black bars baked into a video's frames (a wide film letterboxed in a 16:9 file), and how to lay
+/// the frame out so the picture inside them fills a view.
+enum VideoBars {
+    static let wholeFrame = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// Brighter than this (on the 16–235 video range) is picture.
+    static let threshold: UInt8 = 40
+    /// A row or column with at least this share of its pixels lit is picture: an edge of noise or a
+    /// small logo in a bar is not.
+    static let litShare = 0.02
+    /// Bars thinner than this share of the frame are left: cropping them gains nothing.
+    static let minimumBar = 0.01
+    /// Picture smaller than this share of the frame, either way, is more likely a dark scene.
+    static let minimumPicture = 0.3
+
+    /// The lit part of a decoded frame, or nil for a frame that is black throughout or unreadable.
+    static func lit(in buffer: CVPixelBuffer) -> CGRect? {
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        guard format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
+        return lit(luma: base.assumingMemoryBound(to: UInt8.self),
+                   width: CVPixelBufferGetWidthOfPlane(buffer, 0), height: CVPixelBufferGetHeightOfPlane(buffer, 0),
+                   bytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(buffer, 0))
+    }
+
+    /// The lit part of a plane of luma, as fractions of the plane with the origin at the top left.
+    static func lit(luma: UnsafePointer<UInt8>, width: Int, height: Int, bytesPerRow: Int) -> CGRect? {
+        guard width > 0, height > 0 else { return nil }
+        let step = 2
+        func isLit(_ count: Int, of total: Int) -> Bool { Double(count) >= Double(total) * litShare }
+        func rowLit(_ y: Int) -> Bool {
+            var count = 0
+            for x in stride(from: 0, to: width, by: step) where luma[y * bytesPerRow + x] > threshold { count += 1 }
+            return isLit(count, of: (width + step - 1) / step)
+        }
+        guard let top = (0..<height).first(where: rowLit), let bottom = (0..<height).last(where: rowLit) else { return nil }
+        func columnLit(_ x: Int) -> Bool {
+            var count = 0
+            for y in stride(from: top, through: bottom, by: step) where luma[y * bytesPerRow + x] > threshold { count += 1 }
+            return isLit(count, of: (bottom - top) / step + 1)
+        }
+        guard let left = (0..<width).first(where: columnLit), let right = (0..<width).last(where: columnLit) else { return nil }
+        return CGRect(x: Double(left) / Double(width), y: Double(top) / Double(height),
+                      width: Double(right - left + 1) / Double(width), height: Double(bottom - top + 1) / Double(height))
+    }
+
+    /// The picture to fill a view with, from what the frames measured so far lit. Bars come in even
+    /// pairs, so only what both sides leave dark is cut: one dark side is a dark scene. Thin bars are
+    /// kept, and an implausibly small picture leaves the whole frame.
+    static func content(lit: CGRect) -> CGRect {
+        let lit = lit.intersection(wholeFrame)
+        guard !lit.isNull else { return wholeFrame }
+        func bar(_ near: Double, _ far: Double) -> Double {
+            let bar = min(near, far)
+            return bar < minimumBar ? 0 : bar
+        }
+        let x = bar(lit.minX, 1 - lit.maxX), y = bar(lit.minY, 1 - lit.maxY)
+        guard 1 - 2 * x >= minimumPicture, 1 - 2 * y >= minimumPicture else { return wholeFrame }
+        return CGRect(x: x, y: y, width: 1 - 2 * x, height: 1 - 2 * y)
+    }
+
+    /// Where to put the whole frame, of width over height [aspect], so that its [content] covers a view
+    /// of [size] and is centred in it. The rest is cut off by the view's edges.
+    static func frame(covering size: CGSize, aspect: Double, content: CGRect) -> CGRect {
+        guard aspect > 0, content.width > 0, content.height > 0 else { return CGRect(origin: .zero, size: size) }
+        // A point more than needed, so no hairline of bar shows at an edge.
+        let width = max((size.width + 1) / content.width, (size.height + 1) * aspect / content.height)
+        let height = width / aspect
+        return CGRect(x: size.width / 2 - content.midX * width, y: size.height / 2 - content.midY * height,
+                      width: width, height: height)
     }
 }

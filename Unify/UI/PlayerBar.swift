@@ -48,7 +48,8 @@ struct NowPlayingSubtitle: View {
     let font: Font
 
     var body: some View {
-        Text(player.message ?? player.current.map { "\($0.subtitle) · \($0.source.label)" } ?? "")
+        // A local file may have no artist: then only where it comes from.
+        Text(player.message ?? player.current.map { [$0.subtitle, $0.source.label].filter { !$0.isEmpty }.joined(separator: " · ") } ?? "")
             .font(font)
             .foregroundStyle(player.message == nil ? Color.secondary : Color.red)
             .lineLimit(1)

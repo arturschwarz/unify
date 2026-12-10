@@ -41,10 +41,13 @@ actor YouTubeAccount {
     /// Whether the session can be sent with a player request.
     var canPlay: Bool { credential?.sapisid != nil }
     var visitorData: String? { credential?.visitorData }
+    /// The account's cookies, for the signed-in page that mints proof-of-origin tokens. Kept in memory only.
+    var pageCookie: String? { credential?.cookie }
 
     /// A player answer for the signed-in listener, with the headers the Android app's InnerTubeX sends, and the
     /// cookie the stream address must be read with.
-    func player(_ videoID: String, client: YouTubeClient, signatureTimestamp: Int?, visitorData: String?) async throws
+    /// [poToken] is the visitor-bound proof of origin a web client's request carries.
+    func player(_ videoID: String, client: YouTubeClient, signatureTimestamp: Int?, visitorData: String?, poToken: String? = nil) async throws
         -> (answer: JSONObject, cookie: String) {
         guard let credential, let sapisid = credential.sapisid else {
             throw YouTubeFailure(message: "Connect a Google account first.", status: "401")
@@ -60,7 +63,7 @@ actor YouTubeAccount {
         ]
         if let visitorData { headers["X-Goog-Visitor-Id"] = visitorData }
         let url = URL(string: "\(origin)/youtubei/v1/player?prettyPrint=false")!
-        let body = client.playerBody(videoID: videoID, signatureTimestamp: signatureTimestamp, visitorData: visitorData)
+        let body = client.playerBody(videoID: videoID, signatureTimestamp: signatureTimestamp, visitorData: visitorData, poToken: poToken)
         let (data, response) = try await HTTP.session.data(for: HTTP.request(url, method: "POST", headers: headers, body: body))
         guard let http = response as? HTTPURLResponse else { throw YouTubeFailure(message: "YouTube did not answer.") }
         keepRotatedCookies(http, url: url, sent: credential)

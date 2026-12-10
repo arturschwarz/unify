@@ -148,7 +148,8 @@ struct NowPlayingView: View {
 }
 
 /// Loads the music video when it is wanted. It sits behind the whole window, since with the setting
-/// on that is before the large player opens.
+/// on that is before the large player opens, and in the menu bar player, which stays when the window
+/// is closed. Both ask for the same video, and asking twice changes nothing.
 struct VideoLoader: View {
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var model
@@ -156,15 +157,18 @@ struct VideoLoader: View {
 
     private struct Request: Equatable {
         let videoID: String?
-        /// Opening the large player asks again, which retries a picture that failed.
+        /// Opening the large player or the menu bar player asks again, which retries a picture that failed.
         let playerOnScreen: Bool
+        let menuBarShown: Bool
     }
 
     var body: some View {
         let preference = VideoPreference(byDefault: videoByDefault, source: player.current?.source, choice: player.videoChoice)
-        let wanted = preference.loads(playerOnScreen: model.nowPlayingOnScreen)
+        let wanted = preference.loads(playerOnScreen: model.nowPlayingOnScreen, menuBarShown: model.menuBarPlayerShown)
+        let request = Request(videoID: wanted ? player.videoID : nil, playerOnScreen: model.nowPlayingOnScreen,
+                              menuBarShown: model.menuBarPlayerShown)
         Color.clear
-            .onChange(of: Request(videoID: wanted ? player.videoID : nil, playerOnScreen: model.nowPlayingOnScreen), initial: true) { _, request in
+            .onChange(of: request, initial: true) { _, request in
                 model.video.follow(request.videoID, audio: { player.engine }) {
                     NSApplication.shared.occlusionState.contains(.visible)
                 }
@@ -178,6 +182,8 @@ struct VideoSurface: NSViewRepresentable {
     let player: AVPlayer
     let shown: Bool
     var keepsDisplayAwake = true
+    /// The whole picture by default; `.resize` for a view laid out at the picture's own shape.
+    var gravity: AVLayerVideoGravity = .resizeAspect
 
     func makeNSView(context: Context) -> LayerView {
         let view = LayerView()
@@ -187,6 +193,7 @@ struct VideoSurface: NSViewRepresentable {
 
     func updateNSView(_ view: LayerView, context: Context) {
         view.playerLayer.player = player
+        view.playerLayer.videoGravity = gravity
         if keepsDisplayAwake { player.preventsDisplaySleepDuringVideoPlayback = shown }
     }
 

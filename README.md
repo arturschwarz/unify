@@ -29,7 +29,9 @@ refresh the library), and:
   Music pages relate most often, the nearest sign of genre YouTube gives, and the new releases
   everyone sees only where they credit one of those artists. With nothing new from anyone you like,
   Home shows YouTube Music's own new releases.
-- **Playlists:** double-click one in the sidebar to play it. Sort it by playlist order, recently
+- **Playlists:** double-click one in the sidebar to play it. The magnifier on a list's page (or ⌘F)
+  narrows it to the songs whose title, artist or album hold what is typed; Play and Shuffle then
+  play those. Sort it by playlist order, recently
   added or reverse order; the choice is remembered per list. "Recently added" uses the add dates of
   Spotify and of SoundCloud likes. YouTube Music, SoundCloud playlists and imported ones give none,
   so there it goes by where new songs are put.
@@ -45,6 +47,25 @@ refresh the library), and:
   cover back. It reads the file as a playlist of the byte ranges in its segment index: given the
   file itself, AVPlayer reads through all of it before showing a frame.
 
+- **Local audio files:** the "Local Audio Files" section of the sidebar lists folders from this Mac.
+  Its "+" (or a local playlist's) takes folders and songs: a folder is searched for audio files,
+  subfolders included, and listed as a folder of its own, searched again at launch and whenever
+  its page opens (new files appear, deleted ones drop out; a folder that cannot be found, such as
+  one on a disk not connected, keeps its songs). Songs chosen on their own go to "Added Files". The
+  files stay where they are; Unify keeps a bookmark, so a moved file is found again. Title, artist,
+  album and cover come from the files' tags. The search in the header finds them too: first among
+  "All", or alone with "Local Files". Anything AVFoundation plays works (MP3, AAC/M4A, ALAC,
+  WAV, AIFF, FLAC); other files are named and left out. Files can be added to local playlists from
+  any list. A file always shows as downloaded and plays without a connection; downloading a
+  playlist never fetches it. Removing a folder, or a song from Added Files, takes it out of the
+  local playlists too, never off the disk.
+- **Menu bar:** the Unify "U" in the menu bar opens a mini player (song, position, controls and
+  volume) with Open Unify and Quit Unify. While it is open, the song's music video (if it has one)
+  plays behind the controls, cropped to fill the panel. Black bars baked into the video (a 4:3 or
+  widescreen picture in a 16:9 file) are found in the decoded frames and cut off too; the setting is not needed, and choosing the
+  cover for a track in the large player keeps the cover here too. Closing the window, or Quit in the Dock, leaves Unify
+  playing in the menu bar without a Dock icon; opening the window brings the icon back. ⌘Q and Quit
+  in the menu bar player quit.
 - **Picking up where you stopped:** on quitting, the song playing (or paused), where it stopped and
   the rest of its queue are kept in `~/Library/Caches/in.unify.mac/Playback`. The next launch shows
   that song paused at that point; Play (or the play key) loads it and starts there, or wherever the
@@ -60,8 +81,10 @@ refresh the library), and:
   Application Support, two at a time: YouTube Music tracks (and Spotify tracks, through their match)
   read as playback reads them, SoundCloud MP3 files copied and HLS joined into one file. Downloaded
   songs play from their files. A downloaded list follows its playlist while online (new songs are
-  fetched, removed ones deleted), and the sidebar's playlists are kept between launches, so
-  downloaded ones open without a connection. Settings shows the room they take.
+  fetched, removed ones deleted): a local playlist as it changes, a service's whenever the library
+  is refreshed (at launch and with ⌘R) or its page opens. A song taken out of a playlist is deleted
+  from this Mac once no downloaded list holds it. The sidebar's playlists are kept between
+  launches, so downloaded ones open without a connection. Settings shows the room they take.
 - **Cover art:** kept on disk by its content (the hash of its bytes), so a picture reached through
   several addresses is stored once and covers show at once after a restart, and offline. Decoded
   pictures are shared in memory by every view, and a four-picture cover is composed once from its

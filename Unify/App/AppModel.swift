@@ -18,6 +18,8 @@ enum SidebarItem: Hashable {
     case accounts
     case spotifyLiked
     case soundCloudLikes
+    /// A folder of Local Audio Files: one added from this Mac, or Added Files (`LocalFileIDs.addedFiles`).
+    case localFolder(String)
     case playlist(Music)
     /// The songs heard by an artist, from the listening history.
     case artist(String)
@@ -34,6 +36,7 @@ enum SidebarItem: Hashable {
         case .settings: "settings"
         case .accounts: "accounts"
         case .spotifyLiked: "liked.spotify"
+        case .localFolder(let id): "folder.\(id)"
         case .soundCloudLikes: "liked.soundcloud"
         case .playlist(let playlist): "playlist.\(playlist.id)"
         case .artist(let name): "artist.\(name)"
@@ -43,7 +46,7 @@ enum SidebarItem: Hashable {
     /// Whether the page is a list of tracks that can be played as a whole.
     var isCollection: Bool {
         switch self {
-        case .spotifyLiked, .soundCloudLikes, .playlist, .artist: true
+        case .spotifyLiked, .soundCloudLikes, .localFolder, .playlist, .artist: true
         case .home, .search, .settings, .accounts: false
         }
     }
@@ -77,6 +80,8 @@ final class AppModel {
     private(set) var nowPlayingOnScreen = false
     /// The music video beside the audio, kept here so it can load before the large player opens.
     let video = MusicVideo()
+    /// Whether the menu bar player's panel is open, which plays the video behind its controls.
+    var menuBarPlayerShown = false
 
     func setNowPlaying(_ shown: Bool) {
         // With a video known, its frame is there from the first and slides up with the player. Kept
@@ -169,6 +174,10 @@ final class AppModel {
     var playlistToRemove: Music?
     /// A local playlist whose new name is being asked for.
     var playlistToRename: Music?
+    /// Local audio files whose removal from Unify is being confirmed.
+    var localFilesToRemove: [Music]?
+    /// An added folder whose removal from Unify is being confirmed.
+    var localFolderToRemove: Music?
     var notice: Notice?
 
     init(history: ListeningHistory? = nil, local: LocalPlaylists? = nil, library: URL? = nil) {
@@ -207,8 +216,16 @@ final class AppModel {
                        to: libraryFile)
     }
 
+    /// Whether `start` has run. The window runs it each time it opens, and it can open again after
+    /// being closed to the menu bar.
+    @ObservationIgnored private var started = false
+
     func start() async {
+        guard !started else { return }
+        started = true
         Player.shared.onListened = { [history] track, context in history.record(track, context: context) }
+        // Files put in the added folders since the last launch appear, deleted ones drop out.
+        Task { for folder in LocalFiles.shared.folders { await rescanLocalFolder(folder.id) } }
         spotifyUser = await SpotifySession.shared.username
         youtubeAccount = await YouTubeAccount.shared.info
         soundCloudAccount = await SoundCloud.shared.info
@@ -225,6 +242,19 @@ final class AppModel {
         async let youtube: Void = refreshYouTube()
         async let soundCloud: Void = refreshSoundCloud()
         _ = await (spotify, youtube, soundCloud)
+        // Outside the library refresh, so the sidebar's progress does not wait for it.
+        Task { await refreshDownloadedLists() }
+    }
+
+    /// Reads each downloaded list of a service again, so a song taken out of it there (and in no other
+    /// downloaded list) is deleted from this Mac, and one put in is fetched. Local playlists follow
+    /// their changes as they happen. A list that cannot be read (offline, signed out) keeps what it has.
+    func refreshDownloadedLists() async {
+        for collection in Downloads.shared.collections {
+            let item = collection.item
+            guard !item.id.hasPrefix(LocalIDs.prefix), !item.id.hasPrefix(LocalFileIDs.prefix), canOpen(item) else { continue }
+            _ = try? await trackList(for: page(for: item), reload: true)
+        }
     }
 
     private func refreshSpotify() async {
@@ -317,6 +347,10 @@ final class AppModel {
     /// The list of [item] if it needs no request: already read, or kept on this Mac.
     func cachedList(for item: SidebarItem) -> TrackList? {
         if case .artist(let name) = item { return TrackList(tracks: history.tracks(by: name)) }
+        if case .localFolder(let id) = item {
+            let files = LocalFiles.shared.files(in: id)
+            return TrackList(tracks: files.map(\.music), addedAt: files.map(\.addedAt))
+        }
         if case .playlist(let playlist) = item, playlist.source == .local {
             return TrackList(tracks: local.playlist(playlist.id)?.tracks ?? [])
         }
@@ -360,7 +394,8 @@ final class AppModel {
     func canDownload(_ item: SidebarItem) -> Bool {
         switch item {
         case .spotifyLiked, .soundCloudLikes, .playlist: true
-        case .home, .search, .settings, .accounts, .artist: false
+        // Local files are on this Mac already.
+        case .home, .search, .settings, .accounts, .artist, .localFolder: false
         }
     }
 
@@ -403,7 +438,7 @@ final class AppModel {
                 return TrackList(tracks: try await SoundCloud.shared.playlist(id))
             }
             return TrackList()
-        case .home, .search, .settings, .accounts, .artist:
+        case .home, .search, .settings, .accounts, .artist, .localFolder:
             return TrackList()
         }
     }
@@ -414,6 +449,7 @@ final class AppModel {
         case .spotifyLiked: SpotifyCollectionIDs.liked
         case .soundCloudLikes: SoundCloudIDs.likes
         case .playlist(let playlist): playlist.id
+        case .localFolder(let id): id
         case .home, .search, .settings, .accounts, .artist: nil
         }
     }
@@ -432,7 +468,7 @@ final class AppModel {
 
     /// The sections the sidebar shows: those of the accounts signed in, and the playlists on this Mac.
     var shownSidebarSections: Set<SidebarSection> {
-        var shown: Set<SidebarSection> = [.local]
+        var shown: Set<SidebarSection> = [.local, .files]
         if spotifyUser != nil { shown.insert(.spotify) }
         if youtubeAccount != nil { shown.insert(.youtubeMusic) }
         if soundCloudAccount != nil { shown.insert(.soundCloud) }
@@ -464,6 +500,7 @@ final class AppModel {
         case .spotifyLiked: Music(id: SpotifyCollectionIDs.liked, title: "Liked Songs", subtitle: "Spotify", kind: .playlist)
         case .soundCloudLikes: Music(id: SoundCloudIDs.likes, title: "Likes", subtitle: "SoundCloud", kind: .playlist)
         case .playlist(let playlist): playlist
+        case .localFolder(let id): LocalFiles.shared.music(of: id)
         case .home, .search, .settings, .accounts, .artist: nil
         }
     }
@@ -472,6 +509,7 @@ final class AppModel {
     func page(for music: Music) -> SidebarItem {
         if music.id == SpotifyCollectionIDs.liked { return .spotifyLiked }
         if music.id == SoundCloudIDs.likes { return .soundCloudLikes }
+        if music.id.hasPrefix(LocalFileIDs.folder) { return .localFolder(music.id) }
         if music.kind == .artist { return .artist(music.title) }
         // The library's own row, so the sidebar highlights it.
         let library = spotifyPlaylists + youtubePlaylists + soundCloudPlaylists + local.all.map(\.music)
@@ -483,6 +521,7 @@ final class AppModel {
         if playlist.id == SoundCloudIDs.likes { return soundCloudAccount != nil }
         return switch playlist.source {
         case .local: local.playlist(playlist.id) != nil
+        case .file: playlist.id == LocalFileIDs.addedFiles || LocalFiles.shared.folder(playlist.id) != nil
         case .spotify: spotifyUser != nil
         case .youtubeMusic, .soundCloud: true
         }
@@ -560,6 +599,64 @@ final class AppModel {
         local.remove(at: places, from: id)
     }
 
+    // MARK: Local audio files
+
+    /// Adds [urls] to Local Audio Files: each folder as a folder of its own, searched for audio files,
+    /// and audio files chosen on their own to Added Files. With [playlistID], the songs go to that local
+    /// playlist too; without, the first folder added (or Added Files) opens unless [opening] is false.
+    /// Files that cannot play are named in a notice.
+    func addLocalFiles(_ urls: [URL], to playlistID: String? = nil) {
+        Task { await importLocalFiles(urls, to: playlistID) }
+    }
+
+    /// What `addLocalFiles` does, awaited: the tracks of the audio files found, new or already added.
+    @discardableResult
+    func importLocalFiles(_ urls: [URL], to playlistID: String? = nil, opening: Bool = true) async -> [Music] {
+        let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
+        defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+        let addition = await LocalFiles.shared.add(urls)
+        let (tracks, skipped) = (addition.tracks, addition.skipped)
+        if let playlistID {
+            local.add(tracks, to: playlistID)
+        } else if opening, let shown = addition.folders.first ?? (tracks.isEmpty ? nil : LocalFileIDs.addedFiles) {
+            open(.localFolder(shown))
+        }
+        if tracks.isEmpty, skipped.isEmpty {
+            notice = Notice(title: "No Audio Files", message: "There are no audio files among the items chosen.")
+        } else if !skipped.isEmpty {
+            let names = skipped.prefix(8).joined(separator: "\n") + (skipped.count > 8 ? "\n…" : "")
+            notice = Notice(title: tracks.isEmpty ? "Files Not Added" : "Some Files Not Added",
+                            message: "These files cannot be played on this Mac:\n\(names)")
+        }
+        return tracks
+    }
+
+    /// Searches an added folder again; files gone from it leave the local playlists too.
+    func rescanLocalFolder(_ id: String) async {
+        let gone = await LocalFiles.shared.rescan(id)
+        dropFromPlaylists(gone)
+    }
+
+    /// Stops listing an added folder; its files leave the local playlists too, and stay on disk.
+    func removeLocalFolder(_ id: String) {
+        dropFromPlaylists(LocalFiles.shared.removeFolder(id))
+        if case .localFolder(let shown) = selection, shown == id { selection = .localFolder(LocalFileIDs.addedFiles) }
+    }
+
+    private func dropFromPlaylists(_ trackIDs: [String]) {
+        guard !trackIDs.isEmpty else { return }
+        let gone = trackIDs.map { Music(id: $0, title: "", subtitle: "", kind: .track) }
+        for playlist in local.all where gone.contains(where: playlist.contains) { local.remove(gone, from: playlist.id) }
+    }
+
+    /// Takes files out of Local Audio Files and out of the local playlists; the files stay on disk.
+    func removeLocalFiles(_ tracks: [Music]) {
+        let files = tracks.filter(\.isLocalFile)
+        guard !files.isEmpty else { return }
+        for playlist in local.all where files.contains(where: playlist.contains) { local.remove(files, from: playlist.id) }
+        LocalFiles.shared.remove(Set(files.map(\.id)))
+    }
+
     /// Renames a local playlist; its page, if open, shows the new name.
     func renameLocalPlaylist(_ id: String, to name: String) {
         local.rename(id, to: name)
@@ -572,10 +669,16 @@ final class AppModel {
         if case .playlist(let item) = selection, item.id == id { selection = .home }
     }
 
-    /// Searches the chosen services at once; a service that fails leaves the others' results.
+    /// Searches the chosen services at once; a service that fails leaves the others' results. With
+    /// `.file`, the audio files on this Mac whose title, artist or album hold every word come first.
     func search(_ query: String, in sources: Set<MusicSource>) async -> (tracks: [Music], errors: [String]) {
         let text = query.trimmed
         guard !text.isEmpty else { return ([], []) }
+        var files = [Music]()
+        if sources.contains(.file) {
+            let all = LocalFiles.shared.tracks
+            files = TrackSearch.places(in: all, matching: text).map { all[$0] }
+        }
         let spotifyOn = sources.contains(.spotify) && spotifyUser != nil
         async let spotify = attempt(spotifyOn) { try await SpotifyCatalog.shared.search(text) }
         async let youtube = attempt(sources.contains(.youtubeMusic)) { try await YouTubeMusic.shared.search(text) }
@@ -588,7 +691,7 @@ final class AppModel {
             case .failure(let error): errors.append("\(label): \(error.localizedDescription)")
             }
         }
-        return (tracks, errors)
+        return (files + tracks, errors)
     }
 
     // MARK: Spotify

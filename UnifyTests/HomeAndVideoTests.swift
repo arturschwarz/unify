@@ -126,6 +126,17 @@ final class HomeAndVideoTests: XCTestCase {
         XCTAssertTrue(cover.loads(playerOnScreen: true), "kept ready to switch back to")
     }
 
+    func testTheMenuBarPlayerPlaysAnyTracksVideoUnlessTheCoverWasChosen() {
+        let off = VideoPreference(byDefault: false, source: .spotify, choice: nil)
+        XCTAssertTrue(off.showsInMenuBar, "without the setting too")
+        XCTAssertTrue(off.loads(playerOnScreen: false, menuBarShown: true))
+        XCTAssertFalse(off.loads(playerOnScreen: false, menuBarShown: false), "only while the panel is open")
+
+        let cover = VideoPreference(byDefault: true, source: .youtubeMusic, choice: false)
+        XCTAssertFalse(cover.showsInMenuBar)
+        XCTAssertFalse(VideoPreference(byDefault: false, source: .youtubeMusic, choice: false).loads(playerOnScreen: false, menuBarShown: true))
+    }
+
     func testTheSegmentIndexBecomesAPlaylistOfByteRanges() throws {
         func box(_ type: String, _ body: [UInt8]) -> [UInt8] { number(body.count + 8, 4) + Array(type.utf8) + body }
         func number(_ value: Int, _ size: Int) -> [UInt8] { (0..<size).map { UInt8(truncatingIfNeeded: value >> (8 * (size - 1 - $0))) } }
@@ -160,5 +171,71 @@ final class HomeAndVideoTests: XCTestCase {
         XCTAssertEqual(VideoSync.correction(drift: -3, playing: true), .jump, "after a seek")
         XCTAssertEqual(VideoSync.correction(drift: 0.1, playing: false), .hold)
         XCTAssertEqual(VideoSync.correction(drift: 5, playing: false), .jump, "a seek while paused shows its frame")
+    }
+}
+
+/// Black bars baked into a music video are found in its frames and cut off by the menu bar player.
+final class VideoBarsTests: XCTestCase {
+    /// A frame of [width] × [height] luma at black (16), lit (180) inside [picture] (in pixels).
+    private func frame(width: Int, height: Int, picture: (x: Range<Int>, y: Range<Int>)) -> [UInt8] {
+        var luma = [UInt8](repeating: 16, count: width * height)
+        for y in picture.y { for x in picture.x { luma[y * width + x] = 180 } }
+        return luma
+    }
+
+    private func lit(_ luma: [UInt8], width: Int, height: Int) -> CGRect? {
+        luma.withUnsafeBufferPointer { VideoBars.lit(luma: $0.baseAddress!, width: width, height: height, bytesPerRow: width) }
+    }
+
+    func testFindsLetterboxBars() throws {
+        // A wide film letterboxed in its frame: 13 rows of bar above and below.
+        let luma = frame(width: 200, height: 100, picture: (0..<200, 13..<87))
+        let found = try XCTUnwrap(lit(luma, width: 200, height: 100))
+        XCTAssertEqual(found.minY, 0.13, accuracy: 0.001)
+        XCTAssertEqual(found.maxY, 0.87, accuracy: 0.001)
+        XCTAssertEqual(found.minX, 0, accuracy: 0.001)
+        XCTAssertEqual(found.width, 1, accuracy: 0.001)
+    }
+
+    func testFindsPillarboxBarsAndIgnoresASmallLogoInABar() throws {
+        var luma = frame(width: 200, height: 100, picture: (25..<175, 0..<100))
+        // A one-pixel mark in the top bar.
+        luma[5 * 200 + 100] = 255
+        let found = try XCTUnwrap(lit(luma, width: 200, height: 100))
+        XCTAssertEqual(found.minX, 0.125, accuracy: 0.001)
+        XCTAssertEqual(found.maxX, 0.875, accuracy: 0.001)
+        XCTAssertEqual(found.minY, 0, accuracy: 0.001)
+    }
+
+    func testABlackFrameMeasuresNothing() {
+        XCTAssertNil(lit([UInt8](repeating: 16, count: 200 * 100), width: 200, height: 100))
+    }
+
+    func testThinBarsAndTinyPicturesLeaveTheFrame() {
+        XCTAssertEqual(VideoBars.content(lit: CGRect(x: 0.005, y: 0.004, width: 0.99, height: 0.99)), VideoBars.wholeFrame)
+        XCTAssertEqual(VideoBars.content(lit: CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)), VideoBars.wholeFrame,
+                       "a bright spot in a dark scene")
+        // Measured live on "Blinding Lights": a dark right side is the scene, the even bars are real.
+        let dark = VideoBars.content(lit: CGRect(x: 0, y: 0.053, width: 0.73, height: 0.894))
+        XCTAssertEqual(dark.minX, 0)
+        XCTAssertEqual(dark.width, 1)
+        XCTAssertEqual(dark.minY, 0.053, accuracy: 0.0001)
+        XCTAssertEqual(dark.maxY, 0.947, accuracy: 0.0001)
+        XCTAssertEqual(VideoBars.content(lit: CGRect(x: 0, y: 0.13, width: 1, height: 0.74)),
+                       CGRect(x: 0, y: 0.13, width: 1, height: 0.74))
+    }
+
+    func testTheFrameIsLaidOutSoThePictureCoversTheView() {
+        let view = CGSize(width: 300, height: 320)
+        let content = CGRect(x: 0, y: 0.13, width: 1, height: 0.74)
+        let frame = VideoBars.frame(covering: view, aspect: 16.0 / 9, content: content)
+        let picture = CGRect(x: frame.minX + content.minX * frame.width, y: frame.minY + content.minY * frame.height,
+                             width: content.width * frame.width, height: content.height * frame.height)
+        XCTAssertLessThanOrEqual(picture.minX, 0)
+        XCTAssertLessThanOrEqual(picture.minY, 0)
+        XCTAssertGreaterThanOrEqual(picture.maxX, view.width)
+        XCTAssertGreaterThanOrEqual(picture.maxY, view.height)
+        XCTAssertEqual(picture.midX, view.width / 2, accuracy: 0.001)
+        XCTAssertEqual(picture.midY, view.height / 2, accuracy: 0.001)
     }
 }

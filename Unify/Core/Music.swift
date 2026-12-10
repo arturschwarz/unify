@@ -9,6 +9,8 @@ enum MusicSource: String {
     case spotify, youtubeMusic, soundCloud
     /// A playlist kept on this Mac (made here or imported); its tracks keep their own services.
     case local
+    /// An audio file on this Mac, added to Local Audio Files.
+    case file
 
     var label: String {
         switch self {
@@ -16,12 +18,14 @@ enum MusicSource: String {
         case .youtubeMusic: "YouTube Music"
         case .soundCloud: "SoundCloud"
         case .local: "Local Playlist"
+        case .file: "Local File"
         }
     }
 }
 
 /// One track, playlist, album or artist, whatever its service. The id carries the service:
-/// `spotify:track:…`, `ytm:track:…`, `ytm:playlist:…`, `sc:track:…`, `sc:playlist:…`, `local:playlist:…`.
+/// `spotify:track:…`, `ytm:track:…`, `ytm:playlist:…`, `sc:track:…`, `sc:playlist:…`, `local:playlist:…`,
+/// `file:track:…` (an audio file on this Mac).
 struct Music: Identifiable, Hashable, Codable {
     var id: String
     var title: String
@@ -34,6 +38,7 @@ struct Music: Identifiable, Hashable, Codable {
     var owner: String?
 
     var source: MusicSource {
+        if id.hasPrefix(LocalFileIDs.prefix) { return .file }
         if id.hasPrefix(LocalIDs.prefix) { return .local }
         if id.hasPrefix(SoundCloudIDs.prefix) { return .soundCloud }
         if id.hasPrefix(YouTubeIDs.prefix) { return .youtubeMusic }
@@ -41,6 +46,9 @@ struct Music: Identifiable, Hashable, Codable {
     }
 
     var duration: String { formatDuration(ms: durationMs) }
+
+    /// An audio file on this Mac: it plays from there and always counts as downloaded.
+    var isLocalFile: Bool { id.hasPrefix(LocalFileIDs.track) }
 }
 
 enum YouTubeIDs {
@@ -48,6 +56,15 @@ enum YouTubeIDs {
     static let track = "ytm:track:"
     static let playlist = "ytm:playlist:"
     static let artist = "ytm:artist:"
+}
+
+enum LocalFileIDs {
+    static let prefix = "file:"
+    static let track = "file:track:"
+    /// An added folder, as a list the sidebar, the player and the history name.
+    static let folder = "file:folder:"
+    /// The files added on their own rather than with a folder.
+    static let addedFiles = "file:folder:added"
 }
 
 enum LocalIDs {

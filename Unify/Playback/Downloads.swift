@@ -39,10 +39,11 @@ struct DownloadManifest: Codable, Equatable {
         unavailable = try container.decodeIfPresent([String: String].self, forKey: .unavailable) ?? [:]
     }
 
-    /// Every song a kept list holds, each once, in list order.
+    /// Every song a kept list holds, each once, in list order. Audio files on this Mac are there
+    /// already: they are never fetched.
     var wanted: [Music] {
         var seen = Set<String>()
-        return collections.flatMap(\.tracks).filter { $0.kind == .track && seen.insert($0.id).inserted }
+        return collections.flatMap(\.tracks).filter { $0.kind == .track && !$0.isLocalFile && seen.insert($0.id).inserted }
     }
 
     /// Songs the lists hold that are not on disk yet.
@@ -56,12 +57,12 @@ struct DownloadManifest: Codable, Equatable {
 
     func collection(_ id: String) -> DownloadedCollection? { collections.first { $0.id == id } }
 
-    /// How many of a list's songs are on disk, of how many it has.
+    /// How many of a list's songs are on disk, of how many it has. Audio files on this Mac count as done.
     func progress(of id: String) -> (done: Int, total: Int)? {
         guard let collection = collection(id) else { return nil }
         let songs = collection.tracks.filter { $0.kind == .track }
         let available = songs.filter { unavailable[$0.id] == nil }
-        return (available.filter { tracks[$0.id] != nil }.count, available.count)
+        return (available.filter { $0.isLocalFile || tracks[$0.id] != nil }.count, available.count)
     }
 
     var bytes: Int64 { tracks.values.reduce(0) { $0 + $1.bytes } }
@@ -275,7 +276,7 @@ final class Downloads {
     var collections: [DownloadedCollection] { manifest.collections }
 
     /// Whether the song is on this Mac, as the manifest knows it: cheap enough for every row of a list.
-    func isDownloaded(_ trackID: String) -> Bool { manifest.tracks[trackID] != nil }
+    func isDownloaded(_ trackID: String) -> Bool { trackID.hasPrefix(LocalFileIDs.track) || manifest.tracks[trackID] != nil }
 
     /// How far the song's download has got, while it is being read.
     func share(of trackID: String) -> Double? { active[trackID] }

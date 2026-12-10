@@ -7,6 +7,11 @@ struct TrackTable: View {
     let tracks: [Music]
     /// The playlist the tracks belong to, when they are one.
     var context: Music?
+    /// While a search narrows the list: where each track shown is in the whole list, so rows keep their
+    /// numbers and removing a row takes out the right song.
+    var places: [Int]?
+    /// The whole list as ordered, when [tracks] is part of it.
+    var listed: [Music]?
 
     private struct Row: Identifiable {
         let id: Int
@@ -24,7 +29,7 @@ struct TrackTable: View {
                 if player.current == row.music {
                     NowPlayingMark(playing: player.isPlaying)
                 } else {
-                    Text("\(row.id + 1)").foregroundStyle(.secondary).monospacedDigit().rowForeground()
+                    Text("\((places?[row.id] ?? row.id) + 1)").foregroundStyle(.secondary).monospacedDigit().rowForeground()
                 }
             }
             .width(36)
@@ -34,7 +39,8 @@ struct TrackTable: View {
                     HStack(spacing: 6) {
                         Text(row.music.title).lineLimit(1)
                             .fontWeight(player.current == row.music ? .semibold : .regular)
-                        DownloadedTrackMark(trackID: row.music.id, downloaded: downloaded[row.music.id] != nil)
+                        DownloadedTrackMark(trackID: row.music.id, downloaded: downloaded[row.music.id] != nil,
+                                            localFile: row.music.isLocalFile)
                     }
                 }
                 .padding(.vertical, 4)
@@ -48,8 +54,11 @@ struct TrackTable: View {
             TableColumn("Time") { row in Text(row.music.duration).monospacedDigit().foregroundStyle(.secondary).rowForeground() }
                 .width(min: 50, ideal: 64, max: 80)
         }
-        // The page's ground shows through, not the table's own.
+        // The page's ground shows through, not the table's own. Rows have no striped, rounded bands and
+        // no lines between them.
+        .alternatingRowBackgrounds(.disabled)
         .scrollContentBackground(.hidden)
+        .overlay(alignment: .topLeading) { RowSeparatorRemover().frame(width: 1, height: 1).allowsHitTesting(false) }
         .contextMenu(forSelectionType: Int.self) { ids in
             if let first = ids.min() {
                 Button("Play") { player.play(tracks, startAt: first, context: context) }
@@ -68,17 +77,19 @@ struct TrackTable: View {
 private struct DownloadedTrackMark: View {
     let trackID: String
     let downloaded: Bool
+    /// An audio file on this Mac: always shown as downloaded.
+    var localFile = false
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         let downloads = Downloads.shared
-        if downloaded {
+        if downloaded || localFile {
             Image(systemName: "arrow.down.circle.fill")
                 .font(.caption)
                 .foregroundStyle(prominence == .increased
                     ? (Theme.selectionIsLight ? Theme.onAccent : Theme.onSelection)
                     : Theme.ink)
-                .help("Downloaded: plays from this Mac")
+                .help(localFile ? "A file on this Mac: plays from there" : "Downloaded: plays from this Mac")
                 .accessibilityLabel("Downloaded")
         } else if let share = downloads.share(of: trackID) {
             ProgressRing(fraction: share)
@@ -107,10 +118,102 @@ private struct NowPlayingMark: View {
     @ViewBuilder
     private func playlistActions(_ ids: Set<Int>) -> some View {
         let chosen = ids.sorted().filter(tracks.indices.contains).map { tracks[$0] }
+        let files = chosen.filter(\.isLocalFile)
         Divider()
         Button("Add to Playlist…") { model.addingToPlaylist = PlaylistAddition(tracks: chosen) }
+        if !files.isEmpty {
+            Button("Show in Finder") {
+                let urls = files.compactMap { LocalFiles.shared.url(for: $0.id) }
+                if !urls.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(urls) }
+            }
+        }
+        // A folder's songs are what is in it on disk; only songs added on their own are taken out one by one.
+        if context?.id == LocalFileIDs.addedFiles, !files.isEmpty {
+            Button("Remove from Local Audio Files…", role: .destructive) { model.localFilesToRemove = files }
+        }
         if let context, model.local.playlist(context.id) != nil {
-            Button("Remove from \(context.title)", role: .destructive) { model.removeRows(ids, of: tracks, from: context.id) }
+            Button("Remove from \(context.title)", role: .destructive) {
+                model.removeRows(Set(ids.map { places?[$0] ?? $0 }), of: listed ?? tracks, from: context.id)
+            }
+        }
+    }
+}
+
+/// Hides the lines AppKit draws between the rows of the table beside it, which SwiftUI's `Table` has no
+/// setting for. Each row view holds a separator view; it is made transparent (AppKit shows and hides it
+/// itself) in every row there is, again whenever rows may have been made: on scrolling, resizing, a
+/// new selection and each update. Should the view be named otherwise one day, the lines come back.
+private struct RowSeparatorRemover: NSViewRepresentable {
+    func makeNSView(context: Context) -> Remover { Remover() }
+    func updateNSView(_ view: Remover, context: Context) { view.hideSoon() }
+    static func dismantleNSView(_ view: Remover, coordinator: ()) { view.stop() }
+
+    final class Remover: NSView {
+        private weak var table: NSTableView?
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { stop() } else { hideSoon() }
+        }
+
+        func stop() {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+        }
+
+        /// After the current layout pass, when the rows exist.
+        func hideSoon() {
+            DispatchQueue.main.async { [weak self] in self?.hide() }
+        }
+
+        private func hide() {
+            guard window != nil else { return }
+            if table == nil, let found = nearestTable() { watch(found) }
+            table?.enumerateAvailableRowViews { row, _ in
+                for view in row.subviews where String(describing: type(of: view)).contains("RowSeparator") {
+                    view.alphaValue = 0
+                }
+            }
+        }
+
+        private func watch(_ table: NSTableView) {
+            self.table = table
+            let center = NotificationCenter.default
+            var sources: [(Notification.Name, Any?)] = [
+                (NSTableView.selectionDidChangeNotification, table),
+                (NSView.frameDidChangeNotification, table),
+            ]
+            if let clip = table.enclosingScrollView?.contentView {
+                clip.postsBoundsChangedNotifications = true
+                sources.append((NSView.boundsDidChangeNotification, clip))
+            }
+            for (name, object) in sources {
+                observers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.hide()
+                        self?.hideSoon()
+                    }
+                })
+            }
+        }
+
+        private func nearestTable() -> NSTableView? {
+            var level: NSView? = superview
+            for _ in 0..<8 {
+                guard let current = level else { return nil }
+                if let table = Self.find(in: current) { return table }
+                level = current.superview
+            }
+            return nil
+        }
+
+        private static func find(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for child in view.subviews {
+                if let table = find(in: child) { return table }
+            }
+            return nil
         }
     }
 }

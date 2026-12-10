@@ -324,6 +324,145 @@ final class LiveServiceTests: XCTestCase {
         player.togglePlayPause()
     }
 
+    /// Black bars are measured in decoded frames of real videos, and the picture found is in the frame.
+    func testMusicVideoBlackBarsAreMeasured() async throws {
+        let player = Player.shared
+        player.volume = 0
+        let video = MusicVideo()
+        for (id, name) in [("dQw4w9WgXcQ", "Never Gonna Give You Up"), ("djV11Xbc914", "Take On Me"), ("4NRXx6U8ABQ", "Blinding Lights")] {
+            let track = Music(id: "ytm:track:\(id)", title: name, subtitle: "", kind: .track)
+            player.play([track], startAt: 0)
+            video.follow(player.videoID, audio: { player.engine }) { true }
+            try await waitForPlayback(player, track: track)
+            let deadline = Date().addingTimeInterval(20)
+            // Past the first seconds, which are often black.
+            while Date() < deadline, !(video.ready && player.position > 8 && video.lit != nil) {
+                try await Task.sleep(nanoseconds: 200_000_000)
+            }
+            let lit = try XCTUnwrap(video.lit, "\(name): a decoded frame was read")
+            print("live: bars of \(name): lit \(lit), cropped to \(video.content), aspect \(video.aspect)")
+            XCTAssertTrue(VideoBars.wholeFrame.contains(video.content), name)
+            XCTAssertGreaterThanOrEqual(video.content.width, VideoBars.minimumPicture, name)
+        }
+        video.follow(nil, audio: { player.engine }) { true }
+        player.togglePlayPause()
+    }
+
+    /// The menu bar player's panel closed and opened again at different speeds, and seeks made from
+    /// it: each time the picture must be back in step with the audio within moments.
+    func testMusicVideoResumesAfterThePanelReopensAndAfterSeeks() async throws {
+        let player = Player.shared
+        player.volume = 0
+        let track = Music(id: "ytm:track:dQw4w9WgXcQ", title: "Never Gonna Give You Up", subtitle: "", kind: .track)
+        player.play([track], startAt: 0)
+        try await waitForPlayback(player, track: track)
+        let video = MusicVideo()
+        var visible = true
+        let id = try XCTUnwrap(player.videoID)
+        video.follow(id, audio: { player.engine }) { visible }
+        var slow = [String]()
+        // How long the picture's seeks take, for the stall timeout.
+        let realSeek = video.seekPicture
+        var seekTimes = [Double]()
+        video.seekPicture = { engine, time, done in
+            let start = Date()
+            realSeek(engine, time) { finished in
+                Task { @MainActor in if finished { seekTimes.append(Date().timeIntervalSince(start)) } }
+                done(finished)
+            }
+        }
+        defer { print("live: picture seeks took \(seekTimes.sorted().map { String(format: "%.2f", $0) }.joined(separator: " ")) s") }
+        // The panel's layer on the picture, in no window, as while the panel is closed: nothing draws it.
+        // (A test cannot make windows: xctest has no application of its own.)
+        let playerLayer = AVPlayerLayer(player: video.engine)
+        defer { playerLayer.player = nil }
+
+        func inStep(_ label: String) async throws {
+            let start = Date()
+            var steady = 0
+            func drift() -> Double { video.engine.currentTime().seconds - player.engine.currentTime().seconds }
+            while Date().timeIntervalSince(start) < 8, steady < 5 {
+                let ok = video.ready && video.engine.rate != 0 && player.engine.timeControlStatus == .playing && abs(drift()) < 0.15
+                steady = ok ? steady + 1 : 0
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let took = Date().timeIntervalSince(start)
+            let state = "ready=\(video.ready) failed=\(video.failed) rate=\(video.engine.rate) status=\(video.engine.currentItem?.status.rawValue ?? -1) "
+                + "video=\(video.engine.timeControlStatus.rawValue) audio=\(player.engine.timeControlStatus.rawValue) drift=\(String(format: "%.2f", drift()))"
+            print("live: panel \(label): \(steady == 5 ? "in step" : "STUCK") after \(String(format: "%.1f", took)) s — \(state)")
+            if steady < 5 { slow.append(label) } else { try await assertPicture(video, player, label: "panel \(label)") }
+        }
+
+        try await inStep("first open")
+        // Closed and opened again: without the setting the picture is let go and loaded again.
+        for gap in [0.05, 0.3, 1.0, 3.0] {
+            video.follow(nil, audio: { player.engine }) { visible }
+            try await Task.sleep(nanoseconds: UInt64(gap * 1e9))
+            video.follow(id, audio: { player.engine }) { visible }
+            try await inStep("reopened after \(gap) s")
+        }
+        // With the setting the picture stays loaded and only pauses while nothing shows it.
+        for gap in [0.05, 0.3, 1.0, 3.0] {
+            visible = false
+            try await Task.sleep(nanoseconds: UInt64(gap * 1e9))
+            visible = true
+            try await inStep("shown again after \(gap) s hidden")
+        }
+        // Seeks from the panel's slider: single ones, and a second one while the first is settling.
+        for fraction in [0.2, 0.7, 0.35] {
+            player.seek(to: (player.duration * fraction).rounded())
+            try await inStep("seek to \(fraction)")
+        }
+        for gap in [0.1, 0.4, 0.8] {
+            player.seek(to: (player.duration * 0.5).rounded())
+            try await Task.sleep(nanoseconds: UInt64(gap * 1e9))
+            player.seek(to: (player.duration * 0.6).rounded())
+            try await inStep("two seeks \(gap) s apart")
+        }
+        // A seek while the picture is hidden, then shown.
+        visible = false
+        player.seek(to: (player.duration * 0.3).rounded())
+        try await Task.sleep(nanoseconds: 500_000_000)
+        visible = true
+        try await inStep("seek while hidden")
+
+        video.follow(nil, audio: { player.engine }) { true }
+        player.togglePlayPause()
+        XCTAssertEqual(slow, [], "the picture got stuck")
+    }
+
+    /// AVFoundation sometimes never finishes a seek of the picture, which left it paused until the
+    /// next track. A seek that does not finish is cancelled and made again; seeks that keep stalling
+    /// load the picture again.
+    func testMusicVideoRecoversFromSeeksThatNeverFinish() async throws {
+        let player = Player.shared
+        player.volume = 0
+        let track = Music(id: "ytm:track:dQw4w9WgXcQ", title: "Never Gonna Give You Up", subtitle: "", kind: .track)
+        player.play([track], startAt: 0)
+        try await waitForPlayback(player, track: track)
+        let video = MusicVideo()
+        video.follow(player.videoID, audio: { player.engine }) { true }
+        try await assertPicture(video, player, label: "before any stall")
+
+        for stalls in [1, VideoSync.stalledSeeksBeforeReload] {
+            var swallowed = 0
+            let real = video.seekPicture
+            // The next seeks are never made and never finish.
+            video.seekPicture = { engine, time, done in
+                if swallowed < stalls { swallowed += 1 } else { real(engine, time, done) }
+            }
+            player.seek(to: (player.duration * (stalls == 1 ? 0.3 : 0.6)).rounded())
+            let start = Date()
+            try await assertPicture(video, player, label: "after \(stalls) stalled seek(s)")
+            let took = Date().timeIntervalSince(start)
+            print("live: video back in step \(String(format: "%.1f", took)) s after \(stalls) stalled seek(s)")
+            XCTAssertEqual(swallowed, stalls)
+            video.seekPicture = real
+        }
+        video.follow(nil, audio: { player.engine }) { true }
+        player.togglePlayPause()
+    }
+
     /// Waits for the picture to be in step with the audio, then decodes frames over two seconds and
     /// checks that they hold an image that moves.
     private func assertPicture(_ video: MusicVideo, _ player: Player, label: String) async throws {

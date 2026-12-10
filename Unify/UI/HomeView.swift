@@ -225,6 +225,7 @@ private struct ShortcutTile: View {
         switch page {
         case .spotifyLiked: "Liked Songs"
         case .soundCloudLikes: "SoundCloud Likes"
+        case .localFolder(let id): LocalFiles.shared.name(of: id)
         case .playlist(let playlist): playlist.title
         case .artist(let name): name
         case .home, .search, .settings, .accounts: ""
@@ -236,6 +237,7 @@ private struct ShortcutTile: View {
         switch page {
         case .spotifyLiked: SymbolTile(symbol: "heart.fill", colors: [.purple, .blue], size: Self.size)
         case .soundCloudLikes: SymbolTile(symbol: "heart.fill", colors: [.orange, .red], size: Self.size)
+        case .localFolder(let id): SymbolTile.localFolder(id, size: Self.size)
         case .playlist(let playlist): CoverArt(urls: model.cover(for: playlist), size: Self.size)
         default: Artwork(url: nil, size: Self.size)
         }

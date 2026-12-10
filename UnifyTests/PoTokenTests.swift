@@ -35,4 +35,13 @@ final class PoTokenTests: XCTestCase {
         XCTAssertEqual(YouTubeMusic.adding(streamToken: "ab-_=", to: "https://h/v?x=1%2C2"), "https://h/v?x=1%2C2&pot=ab-_%3D")
         XCTAssertEqual(YouTubeMusic.adding(streamToken: "t", to: "https://h/v"), "https://h/v?pot=t")
     }
+
+    /// The signed-in token page gets the account's cookies for youtube.com, past the EU consent form.
+    func testTheSignedInPageGetsTheAccountCookiesAndTheConsent() {
+        let cookies = PoTokenPage.pageCookies("SAPISID=abc; __Secure-3PSID=x=y; PREF=hl=de")
+        XCTAssertEqual(cookies.map(\.name), ["SAPISID", "__Secure-3PSID", "PREF", "SOCS"])
+        XCTAssertEqual(cookies.first { $0.name == "__Secure-3PSID" }?.value, "x=y", "a value may hold an equals sign")
+        XCTAssertTrue(cookies.allSatisfy { $0.domain == ".youtube.com" && $0.isSecure && $0.path == "/" })
+        XCTAssertEqual(PoTokenPage.pageCookies("SOCS=CAESEw; SID=1").map(\.name), ["SOCS", "SID"], "a consent already given is kept")
+    }
 }

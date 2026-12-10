@@ -218,6 +218,37 @@ final class DownloadsTests: XCTestCase {
         XCTAssertFalse(Downloads.shared.isKept(made.id), "a removed playlist's download goes with it")
     }
 
+    /// A song taken out of a downloaded playlist is deleted from this Mac, unless another downloaded
+    /// playlist still holds it.
+    func testASongTakenOutOfAPlaylistIsDeletedWhenNoOtherDownloadedPlaylistHoldsIt() throws {
+        let model = model()
+        let x = track("ytm:track:leave-x"), y = track("ytm:track:leave-y")
+        let trip = model.createLocalPlaylist(named: "Trip", tracks: [x, y], opening: false)
+        let other = model.createLocalPlaylist(named: "Other", tracks: [y], opening: false)
+        defer { Downloads.shared.remove(trip.id); Downloads.shared.remove(other.id) }
+        // The songs on disk, as their downloads would leave them.
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let source = folder.appendingPathComponent("song.m4a")
+        try Data("audio".utf8).write(to: source)
+        try Downloads.shared.adopt(source, as: x, in: trip.music)
+        try Downloads.shared.adopt(source, as: y, in: trip.music)
+        try Downloads.shared.adopt(source, as: y, in: other.music)
+        let xFile = try XCTUnwrap(Downloads.shared.local(for: x.id)).url
+        let yFile = try XCTUnwrap(Downloads.shared.local(for: y.id)).url
+
+        model.local.remove([x], from: trip.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: xFile.path), "only Trip held it: its file is deleted")
+        XCTAssertFalse(Downloads.shared.isDownloaded(x.id))
+
+        model.removeRows([0], of: try XCTUnwrap(model.local.playlist(trip.id)).tracks, from: trip.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: yFile.path), "Other still holds it")
+        XCTAssertTrue(Downloads.shared.isDownloaded(y.id))
+
+        model.local.remove([y], from: other.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: yFile.path), "now no downloaded playlist holds it")
+        XCTAssertFalse(Downloads.shared.isDownloaded(y.id))
+    }
+
     func testTheLibraryIsKeptForTheNextLaunch() {
         let file = folder.appendingPathComponent("library.json")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

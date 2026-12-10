@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct UnifyApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
     private let player = Player.shared
 
@@ -10,7 +11,7 @@ struct UnifyApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Unify") {
+        Window("Unify", id: MenuBarMode.mainWindow) {
             ContentView()
                 .environment(model)
                 .environment(player)
@@ -20,6 +21,17 @@ struct UnifyApp: App {
         }
         // One header for every page: the window buttons, the search field and the account button.
         .windowToolbarStyle(.unified(showsTitle: false))
+        // Stays after the window is closed, so the music can be controlled without it.
+        MenuBarExtra {
+            MenuBarPlayer()
+                .environment(model)
+                .environment(player)
+                .tint(Theme.ink)
+        } label: {
+            // The app icon's nested U as a template glyph.
+            Image("MenuBarIcon")
+        }
+        .menuBarExtraStyle(.window)
         // Each login opens its own browser window inside Unify.
         WindowGroup(id: "login", for: WebSignIn.self) { $kind in
             if let kind {

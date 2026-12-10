@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Searches the chosen services as the query is typed in the header's search field; Return searches at once.
+/// Searches the local files and the chosen services as the query is typed in the header's search field;
+/// Return searches at once.
 struct SearchView: View {
     @Environment(AppModel.self) private var model
     @State private var scope: Scope = .all
@@ -10,14 +11,15 @@ struct SearchView: View {
     @State private var searchedScope: Scope = .all
 
     enum Scope: String, CaseIterable, Identifiable {
-        case all = "All", spotify = "Spotify", youtube = "YouTube Music", soundCloud = "SoundCloud"
+        case all = "All", spotify = "Spotify", youtube = "YouTube Music", soundCloud = "SoundCloud", files = "Local Files"
         var id: String { rawValue }
         var sources: Set<MusicSource> {
             switch self {
-            case .all: [.spotify, .youtubeMusic, .soundCloud]
+            case .all: [.file, .spotify, .youtubeMusic, .soundCloud]
             case .spotify: [.spotify]
             case .youtube: [.youtubeMusic]
             case .soundCloud: [.soundCloud]
+            case .files: [.file]
             }
         }
     }
@@ -125,8 +127,8 @@ struct SearchView: View {
                 Label("Search Your Music", systemImage: "magnifyingglass")
             } description: {
                 Text(model.spotifyUser == nil
-                     ? "Find songs on YouTube Music and SoundCloud. Sign in to Spotify in Account Settings to search it too."
-                     : "Find songs on Spotify, YouTube Music and SoundCloud. Spotify tracks play through their YouTube Music match.")
+                     ? "Find songs in your local files, on YouTube Music and on SoundCloud. Sign in to Spotify in Account Settings to search it too."
+                     : "Find songs in your local files, on Spotify, YouTube Music and SoundCloud. Spotify tracks play through their YouTube Music match.")
             }
         }
     }
@@ -154,10 +156,10 @@ struct SearchView: View {
         searching = false
     }
 
-    /// Results of several services alternate, so each one's best matches come first.
+    /// Songs on this Mac first; then the services' results alternate, so each one's best matches come first.
     private func interleave(_ tracks: [Music]) -> [Music] {
         let groups = [MusicSource.youtubeMusic, .spotify, .soundCloud].map { source in tracks.filter { $0.source == source } }
-        var merged = [Music]()
+        var merged = tracks.filter(\.isLocalFile)
         for rank in 0..<(groups.map(\.count).max() ?? 0) {
             for group in groups where rank < group.count { merged.append(group[rank]) }
         }
