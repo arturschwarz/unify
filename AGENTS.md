@@ -1,6 +1,6 @@
 # Working in this repository
 
-- Unify is a native SwiftUI app for macOS. It shares no code with the Android app it is ported from and must not introduce Kotlin Multiplatform; the Android app and its `protocol/` notes are the reference for how each service works.
+- Unify is a native SwiftUI app for macOS. It shares no code with the Android app it is ported from, [Melo](https://github.com/aarush-io/melo), and must not introduce Kotlin Multiplatform; Melo and its [`protocol/`](https://github.com/aarush-io/melo/tree/main/protocol) notes are the reference for how each service works.
 - The project file is generated: edit `project.yml`, then run `xcodegen generate`. `Unify.xcodeproj` is not committed.
 - Spotify is the metadata source (library, playlists, search) over the Android client's own protocols: ClientToken, Login5, spclient (Playlist4, Collection v2, Extended Metadata, searchview). Do not substitute Spotify for Developers OAuth, the Web API or a playback web view. The client constants are those of the analysed Android package, not a developer registration.
 - Every Spotify track plays through its YouTube Music match (`TrackMatcher`). There is no Spotify audio path.

@@ -1,9 +1,10 @@
 # Unify
 
-A native macOS port of an Android music app, at MVP scope: Spotify, YouTube Music and SoundCloud
-in one SwiftUI player. It shares no code with the Android app and does not use Kotlin Multiplatform.
-It re-implements the same protocols in Swift, using the Android app's code and its `protocol/` notes
-as the reference.
+A native macOS port of [Melo](https://github.com/aarush-io/melo), the Android music app, at MVP
+scope: Spotify, YouTube Music and SoundCloud in one SwiftUI player. It shares no code with the
+Android app and does not use Kotlin Multiplatform. It re-implements the same protocols in Swift,
+using Melo's code and its [`protocol/`](https://github.com/aarush-io/melo/tree/main/protocol) notes
+as the reference. Wherever this README says "the Android app", it means Melo.
 
 > Unify is an independent project. It is not affiliated with, endorsed by or connected to Spotify,
 > YouTube, Google or SoundCloud.
@@ -225,9 +226,18 @@ The Spotify requests use the client constants of the analysed Android package (9
 does. They are not a developer app registration. The ClientToken device description
 (`NativeAndroidData`) is filled with this Mac's screen, OS version and model identifier.
 
+## Credits
+
+Unify is a modified version of [Melo](https://github.com/aarush-io/melo), the Android music app by
+Aarush Sagar ([aarush-io](https://github.com/aarush-io)) and the Melo contributors. Starting on
+8 December 2026, Melo's logic was translated from Kotlin for Android into Swift for macOS. Unify
+uses its own interface, and some features are added or left out. All credit for the original
+design and for working out the services' protocols goes to Melo's authors.
+
 ## License
 
-GPL-3.0, like the Android app. This app is a translation of the Android app's logic. The YouTube client list and decipher
+GPL-3.0, like Melo (see [LICENSE](LICENSE)). As a translation of Melo's logic, Unify is a modified
+version of Melo under section 5 of the license. The YouTube client list and decipher
 transforms come from the Android app's ports of Resona (MIT) and yt-dlp-android (MIT). `Unify/YouTube/Solver/`
 is [yt-dlp's EJS solver](https://github.com/yt-dlp/ejs) (Unlicense, bundling meriyah, ISC, and
 astring, MIT), as shipped with InnerTubeX; the files keep their notices.
