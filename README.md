@@ -60,8 +60,6 @@ playlists, and let Unify take care of finding something to play for every track.
 
 - **Playlists that mix services.** Create your own playlists with songs from anywhere, rename them
   and add songs from any list with a right-click.
-- **Bring your playlists from Android.** Import playlists exported from
-  [Melo](https://github.com/aarush-io/melo) on your phone.
 - **Your own files.** Add folders of MP3, AAC, ALAC, FLAC, WAV or AIFF files. New files show up on
   their own, and songs you add get their title, artist and cover from the files themselves.
 - **Take it offline.** Download any playlist or list of likes and listen without a connection.
