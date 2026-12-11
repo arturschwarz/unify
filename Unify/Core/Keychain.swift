@@ -8,7 +8,7 @@ import Security
 /// do not trust (a build signed otherwise, or the test runner) would get a password prompt, so it gets
 /// nothing instead and the account reads as signed out.
 enum Keychain {
-    private static let service = "in.unify.mac"
+    private static let service = appIdentifier
 
     /// Under tests the app's code runs in Xcode's test runner: it gets a store of its own, in memory,
     /// and never touches the keychain. Live tests run without an account anyway.

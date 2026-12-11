@@ -13,7 +13,7 @@ final class YouTubeVideoPlaylist: NSObject, AVAssetResourceLoaderDelegate, @unch
     private let userAgent: String
     private let headers: [String: String]
     private let data: Data
-    private let queue = DispatchQueue(label: "in.unify.ytm-video")
+    private let queue = DispatchQueue(label: appIdentifier + ".ytm-video")
 
     private init(videoID: String, userAgent: String, headers: [String: String], text: String) {
         self.videoID = videoID

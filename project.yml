@@ -1,6 +1,6 @@
 name: Unify
 options:
-  bundleIdPrefix: in.unify
+  bundleIdPrefix: de.arturschwarz
   deploymentTarget:
     macOS: "15.0"
   createIntermediateGroups: true
@@ -43,7 +43,7 @@ targets:
         NSPrincipalClass: NSApplication
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: in.unify.mac
+        PRODUCT_BUNDLE_IDENTIFIER: de.arturschwarz.unify
         PRODUCT_NAME: Unify
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -61,7 +61,7 @@ targets:
           - "Assets.xcassets"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: in.unify.mac.tests
+        PRODUCT_BUNDLE_IDENTIFIER: de.arturschwarz.unify.tests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
   Unify:

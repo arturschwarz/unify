@@ -78,7 +78,7 @@ actor YouTubeMusic {
     private var audioLoads: [String: Task<YouTubeStream, Error>] = [:]
     /// The account's player answers: the audio and the picture of a video come from one request.
     private var accountAnswers: [String: Task<AccountAnswer, Error>] = [:]
-    private static let log = Logger(subsystem: "in.unify.mac", category: "playback")
+    private static let log = Logger(subsystem: appIdentifier, category: "playback")
     private static let accountTracksKey = "youtube.accountTracks"
     /// Tracks that opened only with the account, asked that way first (the Android app's `needsAccount`).
     private var accountTracks = UserDefaults.standard.stringArray(forKey: accountTracksKey) ?? []

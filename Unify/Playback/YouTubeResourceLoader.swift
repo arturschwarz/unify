@@ -14,10 +14,10 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
     /// Enough of the file's start to hold its whole `moov`.
     static let headBytes: Int64 = 16_384
     private static let refused: Set<Int> = [401, 403, 404, 410]
-    private static let log = Logger(subsystem: "in.unify.mac", category: "playback")
+    private static let log = Logger(subsystem: appIdentifier, category: "playback")
 
     let videoID: String
-    let queue = DispatchQueue(label: "in.unify.ytm-loader")
+    let queue = DispatchQueue(label: appIdentifier + ".ytm-loader")
     private let lock = NSLock()
     private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var stream: YouTubeStream?

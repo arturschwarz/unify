@@ -81,7 +81,7 @@ final class PoTokenPage {
     private nonisolated static let attestationKey = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"
     private nonisolated static let userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
 
-    private nonisolated static let log = Logger(subsystem: "in.unify.mac", category: "playback")
+    private nonisolated static let log = Logger(subsystem: appIdentifier, category: "playback")
     private nonisolated static let safariAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     /// Where the signed-in page's BotGuard runs.
     private static let world = WKContentWorld.world(name: "unify.potoken")

@@ -63,7 +63,7 @@ struct VideoPreference {
 @Observable
 final class MusicVideo {
     static let maxHeight = 1080
-    private static let log = Logger(subsystem: "in.unify.mac", category: "playback")
+    private static let log = Logger(subsystem: appIdentifier, category: "playback")
 
     /// Whether the picture is loaded and can be shown.
     private(set) var ready = false

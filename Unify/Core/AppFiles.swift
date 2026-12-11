@@ -1,5 +1,8 @@
 import Foundation
 
+/// The app's bundle identifier, also the name of its keychain items, caches folder and log subsystem.
+let appIdentifier = "de.arturschwarz.unify"
+
 /// Unify's own files on this Mac, in Application Support. Secrets never go here: they are in the keychain.
 enum AppFiles {
     static func url(_ name: String) -> URL {
@@ -14,7 +17,7 @@ enum AppFiles {
     static func cacheFolder(_ name: String) -> URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let folder = caches.appendingPathComponent("in.unify.mac", isDirectory: true).appendingPathComponent(name, isDirectory: true)
+        let folder = caches.appendingPathComponent(appIdentifier, isDirectory: true).appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }

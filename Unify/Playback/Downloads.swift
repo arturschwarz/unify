@@ -219,7 +219,7 @@ final class Downloads {
     @ObservationIgnored private var workers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var unsaved = 0
     private static let concurrent = 2
-    private static let log = Logger(subsystem: "in.unify.mac", category: "downloads")
+    private static let log = Logger(subsystem: appIdentifier, category: "downloads")
 
     init(folder: URL, fetch: Fetch? = nil) {
         self.folder = folder
