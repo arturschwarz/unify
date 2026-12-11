@@ -1,8 +1,16 @@
-# Unify
+<p align="center">
+  <img src="Unify/Assets.xcassets/AppIcon.appiconset/icon_256x256@2x.png" width="128" height="128" alt="Unify's app icon">
+</p>
 
-**All your music. One Mac app.**
+<h1 align="center">Unify</h1>
 
-**[Download Unify for Mac](https://github.com/arturschwarz/unify/releases/latest)** · macOS 15 Sequoia or later
+<p align="center">
+  <strong>All your music. One Mac app.</strong>
+</p>
+
+<p align="center">
+  <strong><a href="https://github.com/arturschwarz/unify/releases/latest">Download Unify for Mac</a></strong> · macOS 15 Sequoia or later
+</p>
 
 Your playlists live on Spotify. Your favourite remixes are on SoundCloud. That one live version only
 exists on YouTube Music. Unify brings them together in one fast, native player for macOS, so you can
