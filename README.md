@@ -55,6 +55,8 @@ playlists, and let Unify take care of finding something to play for every track.
 ### The Unify Player
 
 - **The large player** puts the album art front and centre, with your queue alongside.
+- **Shuffle, repeat and Add to Queue.** Shuffle and repeat sit next to the playback controls in both
+  players. Right-click any song to play it next, or select several and queue them all.
 - **Music videos.** Songs that have a video can switch to it with a single click, or open on it
   every time if you prefer.
 - **A mini player in the menu bar** with the song, controls and volume. When a song has a music
@@ -68,6 +70,8 @@ playlists, and let Unify take care of finding something to play for every track.
 
 - **Playlists that mix services.** Create your own playlists with songs from anywhere, rename them
   and add songs from any list with a right-click.
+- **Add to your playlists on each service.** Found a song in search? Add it straight to one of your
+  own Spotify, YouTube Music or SoundCloud playlists.
 - **Your own files.** Add folders of MP3, AAC, ALAC, FLAC, WAV or AIFF files. New files show up on
   their own, and songs you add get their title, artist and cover from the files themselves.
 - **Take it offline.** Download any playlist or list of likes and listen without a connection.
@@ -154,8 +158,9 @@ connected to Spotify, Google, YouTube, SoundCloud or any of their parent compani
 - **No music is hosted.** Unify has no servers holding music. It plays the files on your Mac and
   streams from YouTube Music and SoundCloud, which your Mac reaches directly, with your own account
   if you sign in.
-- **Spotify is metadata only.** Unify reads your Spotify library, playlists and recommendations. It
-  never streams audio from Spotify; every Spotify track plays from its YouTube Music match.
+- **Spotify is metadata only.** Unify reads your Spotify library, playlists and recommendations, and
+  adds songs to your own playlists when you ask it to. It never streams audio from Spotify; every
+  Spotify track plays from its YouTube Music match.
 - **Nothing is unlocked.** Unify does not unlock anything your account does not have. Downloads stay
   inside Unify for offline listening.
 - **Research, education and fair use.** Unify is made for personal research, educational and
