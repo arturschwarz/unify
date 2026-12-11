@@ -1,8 +1,10 @@
+import AVKit
 import SwiftUI
 
 /// The mini player along the bottom of the window. Its expand button opens the large player.
 struct PlayerBar: View {
     @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var model
     let expand: () -> Void
 
     var body: some View {
@@ -13,6 +15,7 @@ struct PlayerBar: View {
                     Text(player.current?.title ?? "Not playing").font(.headline).lineLimit(1)
                     NowPlayingSubtitle(font: .subheadline)
                 }
+                if let current = player.current { LikeButton(model: model, music: current, size: 14) }
             }
             .frame(minWidth: 220, maxWidth: 340, alignment: .leading)
 
@@ -24,6 +27,8 @@ struct PlayerBar: View {
             .frame(maxWidth: .infinity)
 
             HStack(spacing: 12) {
+                AirPlayButton()
+                OutputButton()
                 VolumeSlider(width: 110)
                 NowPlayingToggle(opens: true, action: expand)
                     .help("Show Now Playing")
@@ -57,6 +62,42 @@ struct NowPlayingToggle: View {
         .buttonStyle(.plain)
         .opacity(isEnabled ? 1 : 0.4)
         .accessibilityLabel(opens ? "Show Now Playing" : "Close Now Playing")
+    }
+}
+
+/// A heart for a song of Spotify, YouTube Music or SoundCloud: filled while it is in the service's
+/// list of likes, an outline otherwise. A click likes it there, or takes the like back. Nothing for a
+/// song that cannot be liked (a file on this Mac, a service signed out or whose likes are not read yet).
+/// The model is handed in rather than read from the environment: a table builds its cells (and their
+/// drag images) where the window's environment objects are not always there.
+struct LikeButton: View {
+    @Environment(\.backgroundProminence) private var prominence
+    let model: AppModel
+    let music: Music
+    var size: CGFloat = 13
+
+    var body: some View {
+        if model.canLike(music) {
+            let liked = model.isLiked(music)
+            let list = model.likesListName(music.source)
+            Button { model.toggleLike(music) } label: {
+                Image(systemName: liked ? "heart.fill" : "heart")
+                    .font(.system(size: size, weight: .medium))
+                    .foregroundStyle(color(liked: liked))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: size + 10, height: size + 10)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(liked ? "Remove from \(list)" : "Add to \(list)")
+            .accessibilityLabel(liked ? "Remove from \(list)" : "Add to \(list)")
+        }
+    }
+
+    /// Lime when liked, grey otherwise; the selected row's text colour on a selected row.
+    private func color(liked: Bool) -> Color {
+        if prominence == .increased { return Theme.selectionIsLight ? Theme.onAccent : Theme.onSelection }
+        return liked ? Theme.ink : .secondary
     }
 }
 
@@ -246,6 +287,82 @@ struct PlaybackScrubber: View {
         guard seconds.isFinite, seconds > 0 else { return "0:00" }
         let text = formatDuration(ms: Int(seconds * 1000))
         return text.isEmpty ? "0:00" : text
+    }
+}
+
+/// Sends Unify's sound to an AirPlay speaker or TV, or back to this Mac, with the system's own picker.
+/// Only Unify's sound goes there; the rest of the Mac stays where it is.
+struct AirPlayButton: View {
+    @Environment(Player.self) private var player
+    var size: CGFloat = 22
+
+    var body: some View {
+        // Read so that a crossfade, which hands the song to a new player, points the picker at it.
+        let _ = player.engineChanges
+        RoutePicker(player: player.engine)
+            .frame(width: size, height: size)
+            .help("AirPlay")
+            .accessibilityLabel("AirPlay")
+    }
+}
+
+/// Chooses the device Unify plays through: the Mac's own choice, or the built-in speakers,
+/// headphones or any other output, for Unify alone. Grey while it follows the Mac, lime otherwise.
+struct OutputButton: View {
+    @Environment(Player.self) private var player
+    var size: CGFloat = 22
+
+    var body: some View {
+        let outputs = AudioOutputs.shared
+        let mac = outputs.devices.first { $0.id == outputs.systemDefault }
+        let current = player.outputDevice.flatMap { id in outputs.devices.first { $0.id == id } } ?? mac
+        Menu {
+            Toggle(mac.map { "Same as the Mac (\($0.name))" } ?? "Same as the Mac", isOn: Binding(
+                get: { player.outputDevice == nil },
+                set: { if $0 { player.outputDevice = nil } }
+            ))
+            Divider()
+            ForEach(outputs.devices) { device in
+                Toggle(isOn: Binding(
+                    get: { player.outputDevice == device.id },
+                    set: { if $0 { player.outputDevice = device.id } }
+                )) {
+                    Label(device.name, systemImage: device.symbol)
+                }
+            }
+        } label: {
+            Image(systemName: current?.symbol ?? "speaker.wave.2")
+                .font(.system(size: size * 0.6, weight: .medium))
+                .foregroundStyle(player.outputDevice == nil ? Color.secondary : Theme.ink)
+                .frame(width: size, height: size)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Play Through: \(current?.name ?? "the Mac’s output")")
+        .accessibilityLabel("Play Through")
+        .accessibilityValue(current?.name ?? "")
+    }
+}
+
+private struct RoutePicker: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.isRoutePickerButtonBordered = false
+        picker.setRoutePickerButtonColor(.secondaryLabelColor, for: .normal)
+        picker.setRoutePickerButtonColor(.labelColor, for: .normalHighlighted)
+        // Lime while the sound plays on an AirPlay device.
+        picker.setRoutePickerButtonColor(NSColor(Theme.ink), for: .active)
+        picker.setRoutePickerButtonColor(NSColor(Theme.ink).withAlphaComponent(0.7), for: .activeHighlighted)
+        return picker
+    }
+
+    func updateNSView(_ picker: AVRoutePickerView, context: Context) {
+        if picker.player !== player { picker.player = player }
     }
 }
 

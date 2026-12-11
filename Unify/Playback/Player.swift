@@ -179,6 +179,15 @@ final class Player {
         }
     }
 
+    /// The output device Unify plays through, by its Core Audio id; nil follows the Mac's sound settings.
+    /// Only Unify's sound goes there. A device that is gone is let go of (see `AudioOutputs`).
+    var outputDevice: String? = UserDefaults.standard.string(forKey: "player.outputDevice") {
+        didSet {
+            UserDefaults.standard.set(outputDevice, forKey: "player.outputDevice")
+            for player in [engine, fading?.player, standby?.player].compactMap({ $0 }) { player.audioOutputDeviceUniqueID = outputDevice }
+        }
+    }
+
     var repeatMode = RepeatMode(rawValue: UserDefaults.standard.string(forKey: "player.repeat") ?? "") ?? .off {
         didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat") }
     }
@@ -196,7 +205,10 @@ final class Player {
 
     /// The player of the current track. A crossfade hands the current track to another player, so
     /// whatever follows the audio asks for this each time rather than keeping it.
-    @ObservationIgnored private(set) var engine = AVPlayer()
+    @ObservationIgnored private(set) var engine = Player.makeEngine()
+    /// Counts the crossfades that gave the current track a new `engine`, so views that hold on to the
+    /// player (the AirPlay picker) take the new one.
+    private(set) var engineChanges = 0
     @ObservationIgnored let meter = SignalMeter()
     @ObservationIgnored private var loader: YouTubeResourceLoader?
     /// The next track, made ready in a player of its own as the current one nears its end.
@@ -228,8 +240,13 @@ final class Player {
     init(resumeFile: URL? = NSClassFromString("XCTestCase") != nil ? nil
             : AppFiles.cacheFolder("Playback").appendingPathComponent("last-played.json")) {
         self.resumeFile = resumeFile
+        // A device chosen last time that is not there now (headphones off): the Mac's choice.
+        if let chosen = outputDevice, !AudioOutputs.read().contains(where: { $0.id == chosen }) {
+            outputDevice = nil
+            UserDefaults.standard.removeObject(forKey: "player.outputDevice")
+        }
         engine.volume = volume
-        engine.automaticallyWaitsToMinimizeStalling = true
+        engine.audioOutputDeviceUniqueID = outputDevice
         attach(engine)
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
@@ -632,13 +649,23 @@ final class Player {
                 return
             }
             releaseStandby()
-            let player = AVPlayer()
-            player.automaticallyWaitsToMinimizeStalling = true
+            let player = Self.makeEngine()
+            player.audioOutputDeviceUniqueID = outputDevice
             player.volume = 0
             // Given the item now, the player reads ahead while the current song plays on.
             player.replaceCurrentItem(with: prepared.item)
             standby = (position, music, player, prepared)
         }
+    }
+
+    /// A player for songs. Its sound is always decoded here, also on an AirPlay speaker: the equalizer
+    /// and the signal meter work on it, and a YouTube Music stream read through its loader could not be
+    /// handed to the receiver to fetch.
+    private static func makeEngine() -> AVPlayer {
+        let player = AVPlayer()
+        player.automaticallyWaitsToMinimizeStalling = true
+        player.allowsExternalPlayback = false
+        return player
     }
 
     private func dropStandby() {
@@ -664,6 +691,7 @@ final class Player {
         detach(outgoing)
         fading = (outgoing, loader)
         engine = next.player
+        engineChanges += 1
         attach(engine)
 
         generation += 1

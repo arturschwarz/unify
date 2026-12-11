@@ -182,6 +182,19 @@ actor YouTubeAccount {
         return Array(rows.prefix(limit))
     }
 
+    // MARK: Likes
+
+    /// The videos of Liked Music: which songs show a filled heart.
+    func likedVideoIDs() async throws -> Set<String> {
+        Set(try await playlist("LM").map { $0.id }.filter { $0.hasPrefix(YouTubeIDs.track) }
+            .map { String($0.dropFirst(YouTubeIDs.track.count)) })
+    }
+
+    /// Likes a video, which puts it in Liked Music, or takes the like back, as the web client's heart does.
+    func setLiked(_ videoID: String, _ liked: Bool) async throws {
+        _ = try await request(liked ? "like/like" : "like/removelike", ["target": ["videoId": videoID]])
+    }
+
     // MARK: Adding to playlists
 
     /// The playlists [videoIDs] can be saved to, as YouTube Music's "Save to playlist" dialog lists

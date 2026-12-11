@@ -63,6 +63,12 @@ struct ContentView: View {
                     .transition(.opacity)
             }
         }
+        .overlay {
+            if let changelog = Updater.shared.changelog, !model.onboarding {
+                ChangelogView(version: changelog.version, notes: changelog.notes)
+                    .transition(.opacity)
+            }
+        }
         .toolbar(model.videoFullScreen || model.onboarding ? .hidden : .automatic, for: .windowToolbar)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
             model.windowLeftFullScreen()

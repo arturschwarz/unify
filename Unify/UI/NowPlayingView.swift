@@ -129,6 +129,12 @@ struct NowPlayingView: View {
                     .font(.title.bold())
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
+                    // The heart stands beside the title without pushing it off the middle.
+                    .overlay(alignment: .trailing) {
+                        if let current = player.current {
+                            LikeButton(model: model, music: current, size: 18).alignmentGuide(.trailing) { $0[.leading] - 4 }
+                        }
+                    }
                 NowPlayingSubtitle(font: .title3)
                 if let album = player.current?.album, !album.isEmpty {
                     Text(album).font(.callout).foregroundStyle(.tertiary).lineLimit(1)
@@ -136,7 +142,11 @@ struct NowPlayingView: View {
             }
             PlaybackScrubber(compact: false)
             TransportControls(scale: 1.6, showsModes: true)
-            VolumeSlider(width: 160)
+            HStack(spacing: 10) {
+                AirPlayButton(size: 24)
+                OutputButton(size: 24)
+                VolumeSlider(width: 160)
+            }
         }
     }
 }

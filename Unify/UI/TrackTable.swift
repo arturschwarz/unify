@@ -51,6 +51,8 @@ struct TrackTable: View {
             TableColumn("Album") { row in Text(row.music.album).lineLimit(1).foregroundStyle(.secondary).rowForeground() }
             TableColumn("Source") { row in Text(row.music.source.label).foregroundStyle(.secondary).rowForeground() }
                 .width(min: 100, ideal: 116, max: 140)
+            TableColumn("") { row in LikeButton(model: model, music: row.music) }
+                .width(30)
             TableColumn("Time") { row in Text(row.music.duration).monospacedDigit().foregroundStyle(.secondary).rowForeground() }
                 .width(min: 50, ideal: 64, max: 80)
         }

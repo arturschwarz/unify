@@ -24,12 +24,18 @@ struct MenuBarPlayer: View {
                     Text(player.current?.title ?? "Not playing").font(.headline).lineLimit(1)
                     NowPlayingSubtitle(font: .subheadline)
                 }
+                Spacer(minLength: 4)
+                if let current = player.current { LikeButton(model: model, music: current, size: 14) }
             }
             PlaybackScrubber(compact: false)
             TransportControls(scale: 1.1)
                 .frame(maxWidth: .infinity)
-            VolumeSlider(width: 210)
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 10) {
+                AirPlayButton()
+                OutputButton()
+                VolumeSlider(width: 160)
+            }
+            .frame(maxWidth: .infinity)
 
             Divider()
 

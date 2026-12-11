@@ -8,6 +8,7 @@ struct HeaderControls: View {
     var body: some View {
         HStack(spacing: 10) {
             HeaderSearchField()
+            UpdateButton()
             AccountButton()
         }
     }
@@ -42,6 +43,50 @@ struct HeaderSearchField: View {
         .onChange(of: model.searchQuery) { _, query in
             if !query.trimmed.isEmpty { model.open(.search) }
         }
+    }
+}
+
+/// Beside the account button while there is a newer Unify on GitHub: a download arrow, a ring while it
+/// downloads, then a restart arrow that puts the new version in place. Nothing while Unify is up to date.
+struct UpdateButton: View {
+    var body: some View {
+        let updater = Updater.shared
+        switch updater.state {
+        case .none:
+            EmptyView()
+        case .available(let release):
+            control("arrow.down.circle.fill", tint: Theme.ink, label: "Download Unify \(release.version)",
+                    help: "Unify \(release.version) is available. Click to download it.", action: updater.download)
+        case .downloading(let release, let fraction):
+            ProgressRing(fraction: fraction)
+                .scaleEffect(1.3)
+                .frame(width: headerControlHeight, height: headerControlHeight)
+                .background(Theme.card, in: Circle())
+                .help("Downloading Unify \(release.version)… \(Int(fraction * 100)) %")
+                .accessibilityLabel("Downloading Unify \(release.version)")
+                .accessibilityValue("\(Int(fraction * 100)) percent")
+        case .ready(let release, _):
+            control("arrow.clockwise.circle.fill", tint: Theme.ink, label: "Restart to Update",
+                    help: "Unify \(release.version) is ready. Click to restart Unify with it.", action: updater.installAndRelaunch)
+        case .failed(let release, let message):
+            control("exclamationmark.arrow.circlepath", tint: .orange, label: "Update Failed",
+                    help: "Unify \(release.version) could not be installed: \(message) Click to try again.", action: updater.download)
+        }
+    }
+
+    private func control(_ symbol: String, tint: Color, label: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: headerControlHeight, height: headerControlHeight)
+                .background(Theme.card, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(label)
+        .transition(.scale.combined(with: .opacity))
     }
 }
 

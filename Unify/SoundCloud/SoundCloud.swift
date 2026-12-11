@@ -131,6 +131,18 @@ actor SoundCloud {
         return TrackList(tracks: tracks.map(\.music), addedAt: tracks.map(\.added), newestFirst: true)
     }
 
+    /// The ids of every liked track: which songs show a filled heart.
+    func likedTrackIDs() async throws -> Set<Int64> {
+        let tracks = try await likes(limit: 5000).tracks
+        return Set(tracks.compactMap { Int64($0.id.dropFirst(SoundCloudIDs.track.count)) })
+    }
+
+    /// Likes a track or takes the like back, as the website's heart does.
+    func setLiked(_ trackID: Int64, _ liked: Bool) async throws {
+        guard let account = info else { throw SoundCloudFailure(message: "Sign in to SoundCloud first.") }
+        _ = try await fetch(api("users/\(account.id)/track_likes/\(trackID)", []), method: liked ? "PUT" : "DELETE")
+    }
+
     /// Playlists and albums the account made or liked, as its library shows them.
     func libraryPlaylists() async throws -> [Music] {
         guard let account = info else { throw SoundCloudFailure(message: "Sign in to SoundCloud first.") }

@@ -44,6 +44,24 @@ actor SpotifyCatalog {
         return try await trackList(Array(saved.prefix(limit)), newestFirst: true)
     }
 
+    /// Every saved track, as URIs only: which songs show a filled heart.
+    func likedTrackURIs() async throws -> Set<String> {
+        let username = try await SpotifySession.shared.requireUsername()
+        return Set(try await collection(username: username, set: "collection").map(\.uri).filter { $0.hasPrefix("spotify:track:") })
+    }
+
+    /// Saves a track to Liked Songs, or takes it out: one Collection v2 `WriteRequest` (protocol/05 in
+    /// the Android app).
+    func setLiked(_ trackURI: String, _ liked: Bool) async throws {
+        let username = try await SpotifySession.shared.requireUsername()
+        guard let uri = SpotifyIDs.canonical(trackURI), uri.hasPrefix("spotify:track:") else {
+            throw SpotifyFailure(message: "Only Spotify songs can be liked on Spotify.")
+        }
+        _ = try await SpotifyHTTP.authenticated("collection/v2/write", operation: liked ? "Like" : "Unlike",
+                                                body: SpotifyCollectionWrite.body(username: username, uri: uri, liked: liked, now: Date()),
+                                                contentType: "application/vnd.collection-v2.spotify.proto")
+    }
+
     private func collection(username: String, set: String) async throws -> [(uri: String, added: Date?)] {
         var found: [String: Int] = [:]
         var order = [String]()
@@ -236,6 +254,22 @@ actor SpotifyCatalog {
 }
 
 /// Decoders for the spclient messages, kept free of I/O so tests can feed them built messages.
+/// Collection v2 `WriteRequest`: 1 username, 2 set, 3 items. `CollectionItem`: 1 uri, 2 added_at
+/// (seconds), 3 is_removed.
+enum SpotifyCollectionWrite {
+    static func body(username: String, uri: String, liked: Bool, now: Date) -> Data {
+        proto { request in
+            request.string(1, username)
+            request.string(2, "collection")
+            request.message(3) { item in
+                item.string(1, uri)
+                item.int(2, Int64(now.timeIntervalSince1970))
+                if !liked { item.bool(3, true) }
+            }
+        }
+    }
+}
+
 /// Playlist4 changes (`playlist4_external.proto`), as the Android client posts them to
 /// `playlist/v2/playlist/{id}/changes`. `ListChanges`: 1 base_revision, 2 deltas. `Delta`: 1 base_version,
 /// 2 ops, 4 info (`ChangeInfo`: 1 user, 2 timestamp). `Op`: 1 kind (2 = add), 2 add. `Add`: 2 items,

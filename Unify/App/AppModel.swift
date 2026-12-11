@@ -237,6 +237,7 @@ final class AppModel {
     func start() async {
         guard !started else { return }
         started = true
+        Updater.shared.start()
         Player.shared.onListened = { [history] track, context in history.record(track, context: context) }
         Player.shared.listedOrder = { [weak self] context in
             guard let self else { return nil }
@@ -276,6 +277,118 @@ final class AppModel {
         _ = await (spotify, youtube, soundCloud)
         // Outside the library refresh, so the sidebar's progress does not wait for it.
         Task { await refreshDownloadedLists() }
+        Task { await refreshLikes() }
+    }
+
+    // MARK: Likes
+
+    /// The songs liked on their own service, by id, for the services in `likesKnown`.
+    private(set) var likedIDs: Set<String> = []
+    /// The services whose likes have been read: only their songs show a heart.
+    private(set) var likesKnown: Set<MusicSource> = []
+    /// Songs whose like or unlike is on its way.
+    @ObservationIgnored private var likesSending: Set<String> = []
+
+    /// Whether [music] can be liked here: a song of a service signed in, whose likes are known.
+    func canLike(_ music: Music) -> Bool {
+        guard music.kind == .track, likesKnown.contains(music.source) else { return false }
+        return switch music.source {
+        case .spotify: spotifyUser != nil && music.id.hasPrefix("spotify:track:")
+        case .youtubeMusic: youtubeAccount != nil && music.id.hasPrefix(YouTubeIDs.track)
+        case .soundCloud: soundCloudAccount != nil && music.id.hasPrefix(SoundCloudIDs.track)
+        case .local, .file: false
+        }
+    }
+
+    func isLiked(_ music: Music) -> Bool { likedIDs.contains(music.id) }
+
+    /// The name of the list a song's like puts it in.
+    func likesListName(_ source: MusicSource) -> String {
+        switch source {
+        case .spotify: "Liked Songs"
+        case .youtubeMusic: "Liked Music"
+        case .soundCloud: "Likes"
+        case .local, .file: ""
+        }
+    }
+
+    /// Reads the likes of every service signed in, together. A service that cannot be read keeps what
+    /// was known.
+    func refreshLikes() async {
+        let (hasSpotify, hasYouTube, hasSoundCloud) = (spotifyUser != nil, youtubeAccount != nil, soundCloudAccount != nil)
+        async let spotify: Set<String>? = hasSpotify ? try? await SpotifyCatalog.shared.likedTrackURIs() : nil
+        async let youtube: Set<String>? = hasYouTube
+            ? (try? await YouTubeAccount.shared.likedVideoIDs()).map { Set($0.map { YouTubeIDs.track + $0 }) } : nil
+        async let soundCloud: Set<String>? = hasSoundCloud
+            ? (try? await SoundCloud.shared.likedTrackIDs()).map { Set($0.map { SoundCloudIDs.track + String($0) }) } : nil
+        let found: [(MusicSource, Bool, Set<String>?)] = [(.spotify, hasSpotify, await spotify),
+                                                          (.youtubeMusic, hasYouTube, await youtube),
+                                                          (.soundCloud, hasSoundCloud, await soundCloud)]
+        for (source, signedIn, ids) in found {
+            if !signedIn {
+                likesKnown.remove(source)
+                likedIDs = likedIDs.filter { Music(id: $0, title: "", subtitle: "", kind: .track).source != source }
+            } else if let ids {
+                likedIDs = likedIDs.filter { Music(id: $0, title: "", subtitle: "", kind: .track).source != source }.union(ids)
+                likesKnown.insert(source)
+            }
+        }
+    }
+
+    /// Likes [music] on its service, or takes the like back. The heart changes at once; if the service
+    /// refuses, it changes back and says why.
+    func toggleLike(_ music: Music) {
+        guard canLike(music), likesSending.insert(music.id).inserted else { return }
+        let liked = !isLiked(music)
+        keepLike(music, liked)
+        Task {
+            defer { likesSending.remove(music.id) }
+            do {
+                switch music.source {
+                case .spotify:
+                    try await SpotifyCatalog.shared.setLiked(music.id, liked)
+                case .youtubeMusic:
+                    try await YouTubeAccount.shared.setLiked(String(music.id.dropFirst(YouTubeIDs.track.count)), liked)
+                case .soundCloud:
+                    guard let id = Int64(music.id.dropFirst(SoundCloudIDs.track.count)) else { return }
+                    try await SoundCloud.shared.setLiked(id, liked)
+                case .local, .file:
+                    return
+                }
+            } catch {
+                keepLike(music, !liked)
+                notice = Notice(title: liked ? "Couldn’t Like the Song" : "Couldn’t Remove the Like", message: error.localizedDescription)
+            }
+        }
+    }
+
+    /// Marks [music] liked or not here, and puts it at the top of its service's list of likes, or takes
+    /// it out, if that list was read. A kept list follows.
+    private func keepLike(_ music: Music, _ liked: Bool) {
+        if liked { likedIDs.insert(music.id) } else { likedIDs.remove(music.id) }
+        let list: Music?
+        switch music.source {
+        case .spotify: list = context(for: .spotifyLiked)
+        case .soundCloud: list = context(for: .soundCloudLikes)
+        case .youtubeMusic: list = youtubePlaylists.first { $0.id == YouTubeIDs.playlist + "LM" }
+        case .local, .file: list = nil
+        }
+        let key = music.source == .youtubeMusic ? YouTubeIDs.playlist + "LM" : list?.id
+        guard let key, var known = trackCache[key] else { return }
+        let dated = known.addedAt.count == known.tracks.count && !known.addedAt.isEmpty
+        if liked {
+            guard !known.tracks.contains(where: { $0.id == music.id }) else { return }
+            // Lists of likes keep the newest first.
+            known.tracks.insert(music, at: 0)
+            if dated { known.addedAt.insert(Date(), at: 0) }
+        } else {
+            let kept = known.tracks.indices.filter { known.tracks[$0].id != music.id }
+            if dated { known.addedAt = kept.map { known.addedAt[$0] } }
+            known.tracks = kept.map { known.tracks[$0] }
+        }
+        trackCache[key] = known
+        if let list { Downloads.shared.update(list, tracks: known.tracks) }
+        trackCacheEdits += 1
     }
 
     /// Reads each downloaded list of a service again, so a song taken out of it there (and in no other

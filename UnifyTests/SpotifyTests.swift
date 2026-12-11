@@ -72,6 +72,22 @@ final class SpotifyTests: XCTestCase {
         XCTAssertEqual(items.first?.message(2)?.number(2), 1_765_000_000_500)
     }
 
+    /// Liking and unliking are one Collection v2 item each, the unlike marked removed.
+    func testALikeIsOneItemOfTheCollection() throws {
+        let now = Date(timeIntervalSince1970: 1_765_000_000.9)
+        let like = try Proto(SpotifyCollectionWrite.body(username: "listener", uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC", liked: true, now: now))
+        XCTAssertEqual(like.text(1), "listener")
+        XCTAssertEqual(like.text(2), "collection")
+        let items = like.messages(3)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?.text(1), "spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+        XCTAssertEqual(items.first?.number(2), 1_765_000_000, "seconds")
+        XCTAssertNil(items.first?.number(3))
+
+        let unlike = try Proto(SpotifyCollectionWrite.body(username: "listener", uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC", liked: false, now: now))
+        XCTAssertEqual(unlike.messages(3).first?.number(3), 1, "removed")
+    }
+
     func testAChangeWithoutARevisionLeavesItOut() throws {
         let data = SpotifyPlaylistChanges.listChanges(revision: nil, ops: [], username: "listener", now: Date())
         let changes = try Proto(data)
