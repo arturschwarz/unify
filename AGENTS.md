@@ -10,3 +10,4 @@
 - A moving position, the playing state or a full buffer does not prove there is sound. New playback tests must check the decoded signal after seeks and across track transitions (`SignalMeter`).
 - Keep three things apart: contracts checked with doubles, live tests without an account (`UNIFY_LIVE=1`), and successes against a real account. Call a feature working against the services only after the matching kind of run.
 - Everything in the repository is written in English.
+- The README is for users: keep it free of implementation details. Its screenshots must show made-up data, never a real account.
