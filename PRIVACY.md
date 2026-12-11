@@ -1,7 +1,7 @@
 # Privacy
 
 **The short version:** Unify has no servers and collects nothing. It runs on your Mac and talks
-only to the music services you use. There is no Unify account, no analytics, no crash reporting,
+only to the music services you use, and to GitHub to look for updates. There is no Unify account, no analytics, no crash reporting,
 no advertising and no tracking. Nothing you do in Unify is sent to its developer.
 
 ## What stays on your Mac
@@ -11,7 +11,7 @@ Everything Unify keeps is stored on your Mac, in these places:
 | What | Where |
 | --- | --- |
 | Your listening history, your own playlists, downloaded songs, the music folders you added, and the list of your services' playlists | `~/Library/Application Support/Unify` |
-| Cover art, and the song you stopped at so Unify can pick up where you left off | `~/Library/Caches/de.arturschwarz.unify` |
+| Cover art, the song you stopped at so Unify can pick up where you left off, and an update while it is being installed | `~/Library/Caches/de.arturschwarz.unify` |
 | Your settings, and what Unify remembers to work faster: which YouTube Music song matches a Spotify track, a random device ID for Spotify, a visitor ID from YouTube and SoundCloud's public client ID | Unify's preferences (`de.arturschwarz.unify`) |
 | Your sign-ins: Spotify's stored credential, your Google session for YouTube Music, your SoundCloud tokens | The macOS keychain only, never in files or logs |
 
@@ -29,6 +29,8 @@ service handles what it receives under its own privacy policy.
 **Spotify** ([privacy policy](https://www.spotify.com/legal/privacy-policy/))
 - Your sign-in, and requests for your library, playlists, Liked Songs, recommendations, profile and
   searches.
+- The changes you make there from Unify: songs you add to your playlists, and songs you like or
+  unlike.
 - Like Spotify's own Android app, a description of the device: your Mac's model identifier (such
   as `Mac15,6`), its screen size and macOS version, and a random device ID made by Unify.
 - When you sign in with a password, Unify sends it to Spotify once and keeps only the credential
@@ -37,6 +39,8 @@ service handles what it receives under its own privacy policy.
 **YouTube Music and Google** ([privacy policy](https://policies.google.com/privacy))
 - Searches, the Home page's suggestions, new releases and artist pages, and the audio and music
   videos you play.
+- When you are signed in: your library playlists and Liked Music, and the changes you make there
+  from Unify (songs you add to your playlists, and songs you like or unlike).
 - To play a Spotify song, Unify searches YouTube Music for its title and artist.
 - To find new music for you, Unify looks up the artists you play and keep on YouTube Music.
 - When you are signed in to YouTube Music, these requests are made with your Google account, so
@@ -45,8 +49,15 @@ service handles what it receives under its own privacy policy.
 
 **SoundCloud** ([privacy policy](https://soundcloud.com/pages/privacy))
 - Your sign-in, searches, your likes and playlists, and the songs you play.
+- The changes you make there from Unify: songs you add to your playlists, and songs you like or
+  unlike.
 
 **Cover art** is loaded from the services' image servers.
+
+**GitHub** ([privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement))
+- When Unify starts, and every six hours while it runs, it asks GitHub for the latest release of
+  Unify. The request carries only Unify's version. When you choose to update, the new version is
+  downloaded from GitHub. GitHub sees your IP address, as any website does.
 
 Signing in to YouTube Music, SoundCloud or Spotify with Google happens on the service's own sign-in
 page, in a browser window inside Unify. Unify does not see the password you type there.
