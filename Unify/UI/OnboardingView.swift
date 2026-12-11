@@ -232,44 +232,22 @@ private struct LibraryPage: View {
     }
 }
 
-/// The services Unify signs in to, with their logos in their own colours. The logos are Simple Icons'
-/// (CC0) one-colour marks in `Assets.xcassets/Logos`; the marks belong to their owners.
+/// The services Unify signs in to, with their logos in their own colours (see `SourceIcon`).
 private enum StreamingService: CaseIterable {
     case spotify, youtubeMusic, soundCloud
 
-    var name: String {
+    var source: MusicSource {
         switch self {
-        case .spotify: "Spotify"
-        case .youtubeMusic: "YouTube Music"
-        case .soundCloud: "SoundCloud"
+        case .spotify: .spotify
+        case .youtubeMusic: .youtubeMusic
+        case .soundCloud: .soundCloud
         }
     }
 
-    var logo: String {
-        switch self {
-        case .spotify: "SpotifyLogo"
-        case .youtubeMusic: "YouTubeMusicLogo"
-        case .soundCloud: "SoundCloudLogo"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .spotify: Color(rgb: 0x1ED760)
-        case .youtubeMusic: Color(rgb: 0xFF0000)
-        case .soundCloud: Color(rgb: 0xFF5500)
-        }
-    }
-
-    /// What shows through the round logos' cut-outs, as in the full-colour marks: Spotify's black
-    /// waves, YouTube Music's white ring and play symbol.
-    var cutOut: Color? {
-        switch self {
-        case .spotify: .black
-        case .youtubeMusic: .white
-        case .soundCloud: nil
-        }
-    }
+    var name: String { source.label }
+    var logo: String { source.logo ?? "" }
+    var color: Color { source.brandColor }
+    var cutOut: Color? { source.cutOut }
 }
 
 private struct ServiceLogo: View {

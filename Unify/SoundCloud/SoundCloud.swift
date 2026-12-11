@@ -144,6 +144,23 @@ actor SoundCloud {
         return library.filter { $0.kind == .playlist && seen.insert($0.id).inserted }
     }
 
+    /// Adds [trackIDs] at the end of one of the account's own playlists. Like the website, it sends the
+    /// playlist's whole list of tracks back with the new ones after them. Nothing is sent unless
+    /// SoundCloud gave every track the playlist has, so none can be lost.
+    func add(_ trackIDs: [Int64], toPlaylist id: Int64) async throws {
+        guard let account = info else { throw SoundCloudFailure(message: "Sign in to SoundCloud first.") }
+        let json = try await get(api("playlists/\(id)", []))
+        guard json.object("user")?.int64("id") == account.id else {
+            throw SoundCloudFailure(message: "Songs can only be added to your own SoundCloud playlists.", status: 403)
+        }
+        let current = json.objects("tracks").compactMap { $0.int64("id") }.filter { $0 > 0 }
+        guard current.count == (json.int("track_count") ?? current.count) else {
+            throw SoundCloudFailure(message: "SoundCloud did not give the whole playlist, so it was left as it is.")
+        }
+        let body = try SoundCloudParsing.playlistUpdate(tracks: current + trackIDs)
+        _ = try await fetch(api("playlists/\(id)", []), method: "PUT", body: body)
+    }
+
     /// An item of a list, with when it was put there (likes and reposts say).
     private typealias Entry = (music: Music, added: Date?)
 
@@ -234,7 +251,7 @@ actor SoundCloud {
     /// A refused access token is renewed once with the refresh token; a session that cannot be renewed
     /// is over, and the request goes on anonymously. [explicitToken] is a token being checked: its
     /// refusal is the answer.
-    private func fetch(_ url: URL, explicitToken: String? = nil) async throws -> Data {
+    private func fetch(_ url: URL, explicitToken: String? = nil, method: String = "GET", body: Data? = nil) async throws -> Data {
         var refreshed = false
         var renewed = false
         var auth: String?
@@ -244,7 +261,9 @@ actor SoundCloud {
             var headers = ["User-Agent": Self.browserAgent, "Accept": "application/json",
                            "Origin": "https://soundcloud.com", "Referer": "https://soundcloud.com/"]
             if let auth { headers["Authorization"] = "OAuth \(auth)" }
-            let (data, response) = try await HTTP.session.data(for: HTTP.request(url.appendingQuery([("client_id", id)]), headers: headers))
+            if body != nil { headers["Content-Type"] = "application/json" }
+            let request = HTTP.request(url.appendingQuery([("client_id", id)]), method: method, headers: headers, body: body)
+            let (data, response) = try await HTTP.session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if (200..<300).contains(status) { return data }
             if status == 401, let token = auth {
@@ -392,7 +411,13 @@ enum SoundCloudParsing {
         let count = json.int("track_count") ?? 0
         return Music(id: "\(SoundCloudIDs.playlist)\(id)", title: json.string("title") ?? "Playlist",
                      subtitle: json.object("user")?.string("username") ?? "", kind: .playlist,
-                     imageURL: largestImage(json.string("artwork_url")), note: count > 0 ? formatSongCount(count) : "")
+                     imageURL: largestImage(json.string("artwork_url")), note: count > 0 ? formatSongCount(count) : "",
+                     owner: json.object("user")?.int64("id").map(String.init))
+    }
+
+    /// The body of `PUT playlists/{id}` that sets a playlist's tracks, in order.
+    static func playlistUpdate(tracks: [Int64]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["playlist": ["tracks": tracks]])
     }
 
     /// SoundCloud serves a 100 px picture by default; the same address with `t500x500` is the large one.

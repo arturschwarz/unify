@@ -19,7 +19,7 @@ struct MenuBarPlayer: View {
         let showsVideo = showsVideo
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                Artwork(url: player.current?.imageURL, size: 64)
+                Artwork(url: player.current?.imageURL, size: 64).sourceBadge(player.current?.source, artwork: 64)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(player.current?.title ?? "Not playing").font(.headline).lineLimit(1)
                     NowPlayingSubtitle(font: .subheadline)

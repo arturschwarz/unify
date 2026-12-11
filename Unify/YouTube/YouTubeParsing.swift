@@ -194,6 +194,28 @@ enum YouTubeParsing {
     }
 
     /// Playlist cards of the library grid. The "New playlist" card and podcast lists are left out.
+    /// The playlists of a "Save to playlist" answer (`playlistAddToOptionRenderer`). Liked Music and
+    /// Watch Later are left out: songs go there by being liked or saved, not added.
+    static func addToPlaylistOptions(_ response: JSONObject) -> [YouTubePlaylistOption] {
+        var options = [YouTubePlaylistOption]()
+        var seen = Set<String>()
+        walkJSON(response) { node in
+            guard let option = node.object("playlistAddToOptionRenderer"), let id = option.string("playlistId"),
+                  !["LM", "WL"].contains(id), seen.insert(id).inserted else { return }
+            options.append(YouTubePlaylistOption(playlistID: id, title: runsText(option.object("title")) ?? "Playlist",
+                                                 containsAll: option.string("containsSelectedVideos") == "ALL"))
+        }
+        return options
+    }
+
+    /// What `browse/edit_playlist` takes to add [videoIDs] to [playlistID] (with or without its `VL`
+    /// or app prefix): one `ACTION_ADD_VIDEO` for each, in order.
+    static func addToPlaylistBody(_ videoIDs: [String], playlistID: String) -> JSONObject {
+        var bare = playlistID.hasPrefix(YouTubeIDs.playlist) ? String(playlistID.dropFirst(YouTubeIDs.playlist.count)) : playlistID
+        if bare.hasPrefix("VL") { bare = String(bare.dropFirst(2)) }
+        return ["playlistId": bare, "actions": videoIDs.map { ["action": "ACTION_ADD_VIDEO", "addedVideoId": $0] }]
+    }
+
     static func libraryPlaylists(_ response: JSONObject) -> [Music] {
         var playlists = [Music]()
         walkJSON(response) { node in

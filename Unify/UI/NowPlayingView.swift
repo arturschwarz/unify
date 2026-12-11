@@ -68,13 +68,7 @@ struct NowPlayingView: View {
         }
         .background { NowPlayingBackground(url: player.current?.imageURL) }
         .overlay(alignment: .topTrailing) {
-            Button { model.setNowPlaying(false) } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 30, height: 30)
-                    .background(Theme.text.opacity(0.12), in: Circle())
-            }
-            .buttonStyle(.plain)
+            NowPlayingToggle(opens: false) { model.setNowPlaying(false) }
             // While the video fills the screen, Escape leaves that instead.
             .keyboardShortcut(model.videoFullScreen ? nil : .cancelAction)
             .help("Close Now Playing (Esc)")
@@ -141,7 +135,7 @@ struct NowPlayingView: View {
                 }
             }
             PlaybackScrubber(compact: false)
-            TransportControls(scale: 1.6)
+            TransportControls(scale: 1.6, showsModes: true)
             VolumeSlider(width: 160)
         }
     }
@@ -245,11 +239,7 @@ private struct UpNextList: View {
     var body: some View {
         let current = player.index
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Up Next").font(.title3.bold())
-                Spacer()
-                RepeatButton()
-            }
+            Text("Up Next").font(.title3.bold())
             if player.queue.isEmpty {
                 Text("Nothing is queued.").foregroundStyle(.secondary)
                 Spacer()
@@ -285,6 +275,12 @@ private struct UpNextList: View {
                         guard let now else { return }
                         withAnimation(.easeInOut(duration: 0.3)) { scroller.scrollTo(now, anchor: .top) }
                     }
+                    // A queue put in another order, by shuffle or by its list's order, may leave the
+                    // current song at the same place: the list still goes back to it.
+                    .onChange(of: player.queue) {
+                        guard let current else { return }
+                        withAnimation(.easeInOut(duration: 0.3)) { scroller.scrollTo(current, anchor: .top) }
+                    }
                 }
             }
         }
@@ -293,49 +289,6 @@ private struct UpNextList: View {
         .background(Theme.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
         // Rows are known by their place: a new queue must not keep the old selection.
         .onChange(of: player.queue) { selected = nil }
-    }
-}
-
-/// One button for the three ways a queue repeats: off, the whole list, the current song.
-private struct RepeatButton: View {
-    @Environment(Player.self) private var player
-    @State private var hovered = false
-
-    var body: some View {
-        let mode = player.repeatMode
-        Button { player.cycleRepeat() } label: {
-            Image(systemName: mode == .one ? "repeat.1" : "repeat")
-                .font(.system(size: 14, weight: .semibold))
-                // Lime while repeating, grey when off.
-                .foregroundStyle(mode == .off ? Color.secondary : Theme.ink)
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(mode == .off ? Theme.text.opacity(hovered ? 0.08 : 0) : Theme.ink.opacity(hovered ? 0.24 : 0.16)))
-                .contentShape(Circle())
-        }
-        .buttonStyle(PressableStyle())
-        .onHover { hovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovered)
-        .animation(.easeOut(duration: 0.12), value: mode)
-        .help(help(mode))
-        .accessibilityLabel("Repeat")
-        .accessibilityValue(mode == .off ? "Off" : mode == .all ? "All" : "One")
-    }
-
-    private func help(_ mode: RepeatMode) -> String {
-        switch mode {
-        case .off: "Repeat is off. Click to repeat the whole list."
-        case .all: "Repeating the whole list. Click to repeat the current song."
-        case .one: "Repeating the current song. Click to turn repeat off."
-        }
-    }
-}
-
-/// Gives a little as it is pressed.
-private struct PressableStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.88 : 1)
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
 
@@ -353,6 +306,7 @@ private struct QueueRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Artwork(url: music.imageURL, size: 44)
+                .sourceBadge(music.source, artwork: 44)
                 .overlay {
                     if place == .current {
                         RoundedRectangle(cornerRadius: Artwork.cornerRadius(for: 44)).fill(.black.opacity(0.45))

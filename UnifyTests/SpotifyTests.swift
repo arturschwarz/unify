@@ -46,6 +46,39 @@ final class SpotifyTests: XCTestCase {
         }
     }
 
+    /// The change that adds songs, read back field by field as Playlist4 reads it.
+    func testAddingSongsIsOneDeltaOnTheRevisionRead() throws {
+        let now = Date(timeIntervalSince1970: 1_765_000_000.5)
+        let revision = Data([0, 0, 0, 7, 0xAB, 0xCD])
+        let uris = ["spotify:track:4uLU6hMCjMI75M1A2tKUQC", "spotify:track:0eGsygTp906u18L0Oimnem", "spotify:track:4uLU6hMCjMI75M1A2tKUQC"]
+        let data = SpotifyPlaylistChanges.listChanges(revision: revision, ops: [SpotifyPlaylistChanges.add(uris, now: now)],
+                                                       username: "listener", now: now)
+        let changes = try Proto(data)
+        XCTAssertEqual(changes.bytes(1), revision)
+        let deltas = changes.messages(2)
+        XCTAssertEqual(deltas.count, 1)
+        let delta = try XCTUnwrap(deltas.first)
+        XCTAssertEqual(delta.bytes(1), revision)
+        XCTAssertEqual(delta.message(4)?.text(1), "listener")
+        XCTAssertEqual(delta.message(4)?.number(2), 1_765_000_000_500)
+        let ops = delta.messages(2)
+        XCTAssertEqual(ops.count, 1)
+        XCTAssertEqual(ops.first?.number(1), SpotifyPlaylistChanges.addKind)
+        let add = try XCTUnwrap(ops.first?.message(2))
+        XCTAssertEqual(add.number(4), 1, "added at the end")
+        XCTAssertNil(add.number(5))
+        let items = add.messages(2)
+        XCTAssertEqual(items.compactMap { $0.text(1) }, uris, "in order, duplicates kept")
+        XCTAssertEqual(items.first?.message(2)?.number(2), 1_765_000_000_500)
+    }
+
+    func testAChangeWithoutARevisionLeavesItOut() throws {
+        let data = SpotifyPlaylistChanges.listChanges(revision: nil, ops: [], username: "listener", now: Date())
+        let changes = try Proto(data)
+        XCTAssertNil(changes.bytes(1))
+        XCTAssertNil(changes.messages(2).first?.bytes(1))
+    }
+
     func testCanonicalURI() {
         XCTAssertEqual(SpotifyIDs.canonical("spotify:user:someone:playlist:37i9dQZF1DXcBWIGoYBM5M"), "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M")
         XCTAssertNil(SpotifyIDs.canonical("spotify:episode:37i9dQZF1DXcBWIGoYBM5M"))

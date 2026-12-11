@@ -58,6 +58,10 @@ struct PlaybackResume: Codable, Equatable {
     var index: Int
     var position: Double
     var context: Music?
+    /// With shuffle on, where each song of the queue stood before it was shuffled; nil when it was not.
+    var shuffleOrder: [Int]? = nil
+    /// How many songs after the current one were added with Add to Queue; nil for none.
+    var queued: Int? = nil
 
     var current: Music? { queue.indices.contains(index) ? queue[index] : nil }
 
@@ -95,6 +99,49 @@ enum RepeatMode: String, CaseIterable {
     }
 }
 
+/// A queue's shuffled order: places in the order it had, and the way back to that order.
+enum QueueShuffle {
+    /// The places 0..<count with `first` at the start, then those in `kept` as they are (the songs
+    /// added with Add to Queue), and the others after them at random.
+    static func order(count: Int, first: Int, kept: [Int] = []) -> [Int] {
+        guard (0..<count).contains(first) else { return Array(0..<count).shuffled() }
+        let leading = [first] + kept.filter { $0 != first && (0..<count).contains($0) }
+        let taken = Set(leading)
+        return leading + (0..<count).filter { !taken.contains($0) }.shuffled()
+    }
+
+    /// The items in `order`: the shuffled queue.
+    static func apply<Item>(_ order: [Int], to items: [Item]) -> [Item]? {
+        guard isValid(order, count: items.count) else { return nil }
+        return order.map { items[$0] }
+    }
+
+    /// The items of a queue shuffled in `order`, put back in the order they had.
+    static func unshuffle<Item>(_ items: [Item], order: [Int]) -> [Item]? {
+        guard isValid(order, count: items.count), let first = items.first else { return nil }
+        var original = Array(repeating: first, count: items.count)
+        for (place, from) in order.enumerated() { original[from] = items[place] }
+        return original
+    }
+
+    /// The places of `songs` in the order `listed` has them: what a list's page shows. Songs it no
+    /// longer has go last; a song listed twice keeps the order its places had.
+    static func arrangement(of songs: [Music], listed: [Music]) -> [Int] {
+        var rank: [String: Int] = [:]
+        for (place, song) in listed.enumerated() where rank[song.id] == nil { rank[song.id] = place }
+        // `sorted` is not stable: the place breaks ties.
+        return songs.indices.sorted { a, b in
+            let first = rank[songs[a].id] ?? Int.max, second = rank[songs[b].id] ?? Int.max
+            return first == second ? a < b : first < second
+        }
+    }
+
+    /// Whether `order` holds each place of a queue of `count` songs exactly once.
+    static func isValid(_ order: [Int], count: Int) -> Bool {
+        order.count == count && Set(order) == Set(0..<count)
+    }
+}
+
 /// The queue and the AVPlayer that plays it, with the system's Now Playing and media keys.
 @MainActor
 @Observable
@@ -120,6 +167,9 @@ final class Player {
     @ObservationIgnored private(set) var context: Music?
     /// Called once for each track heard long enough to count, with the playlist it was played from.
     @ObservationIgnored var onListened: ((Music, Music?) -> Void)?
+    /// The songs of the list the queue was started from, in the order its page shows them now; nil
+    /// when the list is not known without a request. Turning shuffle off plays the queue in this order.
+    @ObservationIgnored var listedOrder: (@MainActor (Music) -> [Music]?)?
     @ObservationIgnored private var listened = false
     var volume: Float = UserDefaults.standard.object(forKey: "player.volume") as? Float ?? 0.8 {
         didSet {
@@ -132,6 +182,13 @@ final class Player {
     var repeatMode = RepeatMode(rawValue: UserDefaults.standard.string(forKey: "player.repeat") ?? "") ?? .off {
         didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat") }
     }
+
+    /// With shuffle on, where each song of the queue stood before it was shuffled.
+    private(set) var shuffleOrder: [Int]?
+    /// How many songs right after the current one were added with Add to Queue and are still to come.
+    /// Songs added later go after them; the rest of the list follows them all.
+    private(set) var queued = 0
+    var isShuffled: Bool { shuffleOrder != nil }
 
     var current: Music? { index.flatMap { queue.indices.contains($0) ? queue[$0] : nil } }
     /// Whether Next leads anywhere: to the next track, or back to the first with Repeat All.
@@ -208,7 +265,8 @@ final class Player {
         } else if let resumeAt, resumeAt.index == index {
             seconds = resumeAt.seconds
         }
-        return PlaybackResume(queue: queue, index: index, position: max(0, seconds), context: context)
+        return PlaybackResume(queue: queue, index: index, position: max(0, seconds), context: context, shuffleOrder: shuffleOrder,
+                              queued: queued > 0 ? queued : nil)
     }
 
     /// Shows [saved]'s song paused where it stopped, without loading it: Play does that. Whatever
@@ -233,6 +291,8 @@ final class Player {
         queue = saved.queue
         index = saved.index
         context = saved.context
+        shuffleOrder = saved.shuffleOrder.flatMap { QueueShuffle.isValid($0, count: saved.queue.count) ? $0 : nil }
+        queued = max(0, min(saved.queued ?? 0, saved.queue.count - saved.index - 1))
         duration = Double(music.durationMs) / 1000
         position = duration > 0 ? min(saved.position, duration) : saved.position
         resumeAt = (saved.index, position)
@@ -272,14 +332,92 @@ final class Player {
 
     // MARK: Controls
 
-    func play(_ tracks: [Music], startAt start: Int, context: Music? = nil) {
+    /// Plays `tracks` from `start`; `shuffled` plays them in a random order instead, from a random
+    /// song, with shuffle on so that turning it off brings the order back.
+    func play(_ tracks: [Music], startAt start: Int, context: Music? = nil, shuffled: Bool = false) {
         let playable = tracks.filter { $0.kind == .track }
         guard !playable.isEmpty else { return }
         let target = tracks.indices.contains(start) ? tracks[start] : playable[0]
-        queue = playable
         self.context = context
-        let position = playable.firstIndex { $0 == target } ?? 0
-        load(position)
+        queued = 0
+        if shuffled {
+            let order = QueueShuffle.order(count: playable.count, first: Int.random(in: playable.indices))
+            queue = QueueShuffle.apply(order, to: playable) ?? playable
+            shuffleOrder = order
+            load(0)
+        } else {
+            queue = playable
+            shuffleOrder = nil
+            load(playable.firstIndex { $0 == target } ?? 0)
+        }
+    }
+
+    /// Turns shuffle on or off for the queue playing. On, the current song stays and the others
+    /// follow it at random; off, the queue goes back to the order its list's page shows now (or to
+    /// the order it was started in, when that list is not known), still at the current song.
+    func toggleShuffle() {
+        guard let index, queue.indices.contains(index) else { return }
+        // The songs added with Add to Queue stay right after the current one either way.
+        let added = (index + 1)..<min(index + 1 + queued, queue.count)
+        let now: Int
+        if let order = shuffleOrder {
+            guard let original = QueueShuffle.unshuffle(queue, order: order) else { return }
+            let current = order[index]
+            let kept = added.map { order[$0] }
+            let listed = context.flatMap { listedOrder?($0) }
+            var arranged = listed.map { QueueShuffle.arrangement(of: original, listed: $0) } ?? Array(original.indices)
+            let keptSet = Set(kept)
+            arranged.removeAll { keptSet.contains($0) }
+            guard let place = arranged.firstIndex(of: current) else { return }
+            arranged.insert(contentsOf: kept, at: place + 1)
+            queue = arranged.map { original[$0] }
+            shuffleOrder = nil
+            now = place
+        } else {
+            guard queue.count > 1 else { return }
+            let order = QueueShuffle.order(count: queue.count, first: index, kept: Array(added))
+            queue = QueueShuffle.apply(order, to: queue) ?? queue
+            shuffleOrder = order
+            now = 0
+        }
+        // The song plays on; only its place in the queue changes, and with it what comes next.
+        if resumeAt?.index == index { resumeAt?.index = now }
+        self.index = now
+        dropStandby()
+    }
+
+    /// Plays `songs` after the current one, after those added before them, and before the rest of the
+    /// list. With nothing queued they become the queue, waiting for Play.
+    func addToQueue(_ songs: [Music]) {
+        let tracks = songs.filter { $0.kind == .track }
+        guard !tracks.isEmpty else { return }
+        guard let index, queue.indices.contains(index) else {
+            restore(PlaybackResume(queue: tracks, index: 0, position: 0, context: nil))
+            return
+        }
+        let place = min(index + 1 + queued, queue.count)
+        if let order = shuffleOrder {
+            // Shuffled, they stand at the end of the order the list had: turning shuffle off keeps
+            // them after the current song all the same.
+            shuffleOrder = Array(order[..<place]) + Array(order.count..<(order.count + tracks.count)) + Array(order[place...])
+        }
+        queue.insert(contentsOf: tracks, at: place)
+        queued += tracks.count
+        // A next song made ready for a crossfade is no longer the next one.
+        dropStandby()
+    }
+
+    /// Counts down the songs added with Add to Queue as playback moves on to them; going anywhere
+    /// else leaves none of them waiting next.
+    private func moveQueued(to position: Int) {
+        guard let index else { return }
+        queued = Self.queued(queued, movingFrom: index, to: position)
+    }
+
+    /// The songs added with Add to Queue still waiting when playback moves from `index` to `position`.
+    nonisolated static func queued(_ queued: Int, movingFrom index: Int, to position: Int) -> Int {
+        if position == index { return queued }
+        return position == index + 1 ? max(queued - 1, 0) : 0
     }
 
     func togglePlayPause() {
@@ -367,6 +505,7 @@ final class Player {
         seeking = false
         let startAt = resumeAt?.index == position ? resumeAt?.seconds : nil
         resumeAt = nil
+        moveQueued(to: position)
         index = position
         self.position = startAt ?? 0
         duration = Double(queue[position].durationMs) / 1000
@@ -531,6 +670,7 @@ final class Player {
         let attempt = generation
         seeks += 1
         seeking = false
+        moveQueued(to: next.index)
         index = next.index
         position = 0
         duration = Double(next.music.durationMs) / 1000

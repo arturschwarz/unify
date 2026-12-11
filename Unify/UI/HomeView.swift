@@ -232,8 +232,12 @@ private struct ShortcutTile: View {
         }
     }
 
-    @ViewBuilder
     private var art: some View {
+        artwork.sourceBadge(model.context(for: page)?.source, artwork: Self.size)
+    }
+
+    @ViewBuilder
+    private var artwork: some View {
         switch page {
         case .spotifyLiked: SymbolTile(symbol: "heart.fill", colors: [.purple, .blue], size: Self.size)
         case .soundCloudLikes: SymbolTile(symbol: "heart.fill", colors: [.orange, .red], size: Self.size)
@@ -297,6 +301,7 @@ private struct HomeShelfView: View {
 
 private struct HomeCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(Player.self) private var player
     let item: Music
     let size: CGFloat
     let open: () -> Void
@@ -312,7 +317,8 @@ private struct HomeCard: View {
                     if round {
                         Artwork(url: item.imageURL, size: size, cornerRadius: size / 2)
                     } else {
-                        CoverArt(urls: model.cover(for: item), size: size)
+                        // Songs, albums and playlists show where they come from; artists do not.
+                        CoverArt(urls: model.cover(for: item), size: size).sourceBadge(item.source, artwork: size)
                     }
                 }
                 Text(item.title).lineLimit(1)
@@ -329,6 +335,14 @@ private struct HomeCard: View {
             }
         }
         .onHover { hovering = $0 }
+        .contextMenu {
+            if item.kind == .track {
+                Button("Play", action: play)
+                Button("Add to Queue") { player.addToQueue([item]) }
+                Divider()
+                Button("Add to Playlist…") { model.addingToPlaylist = PlaylistAddition(tracks: [item]) }
+            }
+        }
         .help(item.title)
     }
 }

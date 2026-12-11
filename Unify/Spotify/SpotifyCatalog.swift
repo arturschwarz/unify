@@ -130,6 +130,45 @@ actor SpotifyCatalog {
         return try await hydrate(SpotifyDecoding.playlistPage(data).uris)
     }
 
+    // MARK: Playlist changes
+
+    /// Adds [trackURIs] at the end of one of the account's own playlists, in order and with duplicates,
+    /// as Playlist4 `ListChanges` on the playlist's current revision (protocol/05 and 06 in the Android
+    /// app). A change based on a revision another client has moved past (409) is read and sent again.
+    /// Spotify takes the change at once, but may still answer with the old list for a moment.
+    func addTracks(_ trackURIs: [String], to playlistURI: String) async throws {
+        let operation = "Add to playlist"
+        let username = try await SpotifySession.shared.requireUsername()
+        guard let canonical = SpotifyIDs.canonical(playlistURI), canonical.hasPrefix("spotify:playlist:") else {
+            throw SpotifyFailure(message: "Invalid Spotify playlist.")
+        }
+        let id = canonical.split(separator: ":").last.map(String.init) ?? ""
+        let uris = trackURIs.compactMap(SpotifyIDs.canonical).filter { $0.hasPrefix("spotify:track:") }
+        guard !uris.isEmpty, uris.count == trackURIs.count else {
+            throw SpotifyFailure(message: "A Spotify playlist only takes songs from Spotify.")
+        }
+        func send(_ chunk: [String]) async throws {
+            let head = try Proto(try await SpotifyHTTP.authenticated("playlist/v2/playlist/\(id)", query: [
+                ("from", "0"), ("length", "0"), ("decorate", "revision,length,owner"),
+            ], operation: operation))
+            guard head.text(16) == nil || head.text(16) == username else {
+                throw SpotifyFailure(message: "Songs can only be added to your own Spotify playlists.", status: 403)
+            }
+            let now = Date()
+            let changes = SpotifyPlaylistChanges.listChanges(revision: head.bytes(1), ops: [SpotifyPlaylistChanges.add(chunk, now: now)],
+                                                             username: username, now: now)
+            _ = try await SpotifyHTTP.authenticated("playlist/v2/playlist/\(id)/changes", operation: operation, body: changes)
+        }
+        for start in stride(from: 0, to: uris.count, by: SpotifyPlaylistChanges.addLimit) {
+            let chunk = Array(uris[start..<min(start + SpotifyPlaylistChanges.addLimit, uris.count)])
+            do {
+                try await send(chunk)
+            } catch let failure as SpotifyFailure where failure.status == 409 {
+                try await send(chunk)
+            }
+        }
+    }
+
     // MARK: Search
 
     func search(_ query: String) async throws -> [Music] {
@@ -197,6 +236,48 @@ actor SpotifyCatalog {
 }
 
 /// Decoders for the spclient messages, kept free of I/O so tests can feed them built messages.
+/// Playlist4 changes (`playlist4_external.proto`), as the Android client posts them to
+/// `playlist/v2/playlist/{id}/changes`. `ListChanges`: 1 base_revision, 2 deltas. `Delta`: 1 base_version,
+/// 2 ops, 4 info (`ChangeInfo`: 1 user, 2 timestamp). `Op`: 1 kind (2 = add), 2 add. `Add`: 2 items,
+/// 4 add_last, 5 add_first. `Item`: 1 uri, 2 attributes (`ItemAttributes`: 2 timestamp).
+enum SpotifyPlaylistChanges {
+    /// Tracks sent in one change.
+    static let addLimit = 100
+    static let addKind = 2
+
+    static func listChanges(revision: Data?, ops: [Data], username: String, now: Date) -> Data {
+        proto { changes in
+            if let revision { changes.bytes(1, revision) }
+            changes.message(2) { delta in
+                if let revision { delta.bytes(1, revision) }
+                for op in ops { delta.bytes(2, op) }
+                delta.message(4) { info in
+                    info.string(1, username)
+                    info.int(2, milliseconds(now))
+                }
+            }
+        }
+    }
+
+    /// Appends [uris] in their order, duplicates and all.
+    static func add(_ uris: [String], now: Date) -> Data {
+        proto { op in
+            op.int(1, addKind)
+            op.message(2) { add in
+                for uri in uris {
+                    add.message(2) { item in
+                        item.string(1, uri)
+                        item.message(2) { $0.int(2, milliseconds(now)) }
+                    }
+                }
+                add.bool(4, true)
+            }
+        }
+    }
+
+    private static func milliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+}
+
 enum SpotifyDecoding {
     struct Page {
         var items: [Music] = []

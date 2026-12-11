@@ -8,6 +8,15 @@ struct YouTubeAccountInfo: Equatable, Codable {
     var photoURL: URL?
 }
 
+/// A playlist songs can be saved to, as YouTube Music's "Save to playlist" dialog lists it.
+struct YouTubePlaylistOption: Equatable {
+    /// Without the `VL` of its page.
+    let playlistID: String
+    let title: String
+    /// Whether it already holds every song asked about.
+    let containsAll: Bool
+}
+
 /// What the web client sends for a signed-in user: its cookies and the identities read from the page.
 struct YouTubeCredential: Equatable {
     var cookie: String
@@ -171,6 +180,22 @@ actor YouTubeAccount {
             token = YouTubeParsing.continuation(page, preferShelf: false)
         }
         return Array(rows.prefix(limit))
+    }
+
+    // MARK: Adding to playlists
+
+    /// The playlists [videoIDs] can be saved to, as YouTube Music's "Save to playlist" dialog lists
+    /// them: the account's own, with whether each already holds them all.
+    func addOptions(for videoIDs: [String]) async throws -> [YouTubePlaylistOption] {
+        YouTubeParsing.addToPlaylistOptions(try await request("playlist/get_add_to_playlist", ["videoIds": videoIDs]))
+    }
+
+    /// Adds [videoIDs] at the end of one of the account's playlists, in order.
+    func add(_ videoIDs: [String], toPlaylist playlistID: String) async throws {
+        let answer = try await request("browse/edit_playlist", YouTubeParsing.addToPlaylistBody(videoIDs, playlistID: playlistID))
+        guard answer.string("status") == "STATUS_SUCCEEDED" else {
+            throw YouTubeFailure(message: "YouTube Music did not add the songs. They may be in the playlist already.")
+        }
     }
 
     // MARK: Requests

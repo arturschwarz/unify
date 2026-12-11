@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 import Observation
 
-/// Songs on their way to a local playlist, while the playlist is chosen.
+/// Songs on their way to a playlist, while the playlist is chosen.
 struct PlaylistAddition: Identifiable {
     let id = UUID()
     let tracks: [Music]
@@ -152,6 +152,9 @@ final class AppModel {
     var spotifySignIn: SpotifySignIn = .idle
     @ObservationIgnored private var codeContinuation: CheckedContinuation<String, Error>?
     @ObservationIgnored private var trackCache: [String: TrackList] = [:]
+    /// Moves on when a list read before is changed here (songs added to a service's playlist), so the
+    /// pages that show it read it again.
+    private var trackCacheEdits = 0
     /// Lists being read, so a page and a double-click on its sidebar row share one request.
     @ObservationIgnored private var trackLoads: [String: Task<TrackList, Error>] = [:]
 
@@ -235,6 +238,11 @@ final class AppModel {
         guard !started else { return }
         started = true
         Player.shared.onListened = { [history] track, context in history.record(track, context: context) }
+        Player.shared.listedOrder = { [weak self] context in
+            guard let self else { return nil }
+            let page = page(for: context)
+            return cachedList(for: page)?.ordered(order(for: page))
+        }
         // Files put in the added folders since the last launch appear, deleted ones drop out.
         Task { for folder in LocalFiles.shared.folders { await rescanLocalFolder(folder.id) } }
         spotifyUser = await SpotifySession.shared.username
@@ -370,6 +378,7 @@ final class AppModel {
 
     /// The list of [item] if it needs no request: already read, or kept on this Mac.
     func cachedList(for item: SidebarItem) -> TrackList? {
+        _ = trackCacheEdits
         if case .artist(let name) = item { return TrackList(tracks: history.tracks(by: name)) }
         if case .localFolder(let id) = item {
             let files = LocalFiles.shared.files(in: id)
@@ -560,14 +569,13 @@ final class AppModel {
         Task {
             defer { if request == playRequest { startingPlayback = nil } }
             do {
-                var tracks = try await trackList(for: item).ordered(order(for: item))
+                let tracks = try await trackList(for: item).ordered(order(for: item))
                 guard request == playRequest else { return }
-                if shuffled { tracks.shuffle() }
                 guard !tracks.isEmpty else {
                     notice = Notice(title: "Nothing to Play", message: "This list has no songs.")
                     return
                 }
-                Player.shared.play(tracks, startAt: 0, context: context(for: item))
+                Player.shared.play(tracks, startAt: 0, context: context(for: item), shuffled: shuffled)
             } catch {
                 guard request == playRequest else { return }
                 notice = Notice(title: "Couldn’t Play", message: error.localizedDescription)
@@ -631,6 +639,82 @@ final class AppModel {
     /// Files that cannot play are named in a notice.
     func addLocalFiles(_ urls: [URL], to playlistID: String? = nil) {
         Task { await importLocalFiles(urls, to: playlistID) }
+    }
+
+    // MARK: Adding to the services' playlists
+
+    /// The Spotify playlists songs can be added to: those of the account signed in.
+    var editableSpotifyPlaylists: [Music] {
+        guard let user = spotifyUser else { return [] }
+        return spotifyPlaylists.filter { $0.owner == user }
+    }
+
+    /// The SoundCloud playlists songs can be added to: those the account made.
+    var editableSoundCloudPlaylists: [Music] {
+        guard let account = soundCloudAccount else { return [] }
+        return soundCloudPlaylists.filter { $0.owner == String(account.id) }
+    }
+
+    /// Whether [tracks] can go to a Spotify playlist: all of them from Spotify, with an account signed in.
+    func canAddToSpotify(_ tracks: [Music]) -> Bool {
+        spotifyUser != nil && Self.all(tracks, startWith: "spotify:track:")
+    }
+
+    func canAddToYouTube(_ tracks: [Music]) -> Bool {
+        youtubeAccount != nil && Self.all(tracks, startWith: YouTubeIDs.track)
+    }
+
+    func canAddToSoundCloud(_ tracks: [Music]) -> Bool {
+        soundCloudAccount != nil && Self.all(tracks, startWith: SoundCloudIDs.track)
+    }
+
+    private static func all(_ tracks: [Music], startWith prefix: String) -> Bool {
+        !tracks.isEmpty && tracks.allSatisfy { $0.id.hasPrefix(prefix) }
+    }
+
+    /// The YouTube Music playlists [tracks] can go to, as YouTube Music lists them, with whether each
+    /// already has them all. A playlist of the library keeps its cover.
+    func youtubePlaylistChoices(for tracks: [Music]) async throws -> [(playlist: Music, containsAll: Bool)] {
+        let options = try await YouTubeAccount.shared.addOptions(for: tracks.map { String($0.id.dropFirst(YouTubeIDs.track.count)) })
+        return options.map { option in
+            let id = YouTubeIDs.playlist + option.playlistID
+            let playlist = youtubePlaylists.first { $0.id == id } ?? Music(id: id, title: option.title, subtitle: "", kind: .playlist)
+            return (playlist, option.containsAll)
+        }
+    }
+
+    /// Adds [tracks] at the end of the Spotify [playlist].
+    func addToSpotifyPlaylist(_ tracks: [Music], playlist: Music) async throws {
+        try await SpotifyCatalog.shared.addTracks(tracks.map(\.id), to: playlist.id)
+        keepAdded(tracks, in: playlist)
+    }
+
+    func addToYouTubePlaylist(_ tracks: [Music], playlist: Music) async throws {
+        try await YouTubeAccount.shared.add(tracks.map { String($0.id.dropFirst(YouTubeIDs.track.count)) }, toPlaylist: playlist.id)
+        keepAdded(tracks, in: playlist)
+    }
+
+    func addToSoundCloudPlaylist(_ tracks: [Music], playlist: Music) async throws {
+        guard let id = Int64(playlist.id.dropFirst(SoundCloudIDs.playlist.count)) else {
+            throw SoundCloudFailure(message: "This is not a SoundCloud playlist.")
+        }
+        let ids = tracks.compactMap { Int64($0.id.dropFirst(SoundCloudIDs.track.count)) }
+        try await SoundCloud.shared.add(ids, toPlaylist: id)
+        keepAdded(tracks, in: playlist)
+    }
+
+    /// The songs just added to a service's playlist join the list kept here, if it was read: the
+    /// service may still answer with the old list for a moment, so it is not read back.
+    private func keepAdded(_ tracks: [Music], in playlist: Music) {
+        guard var list = trackCache[playlist.id] else { return }
+        if list.addedAt.count == list.tracks.count, !list.addedAt.isEmpty {
+            list.addedAt += Array(repeating: Date(), count: tracks.count)
+        }
+        list.tracks += tracks
+        trackCache[playlist.id] = list
+        // A kept playlist keeps the new songs too.
+        Downloads.shared.update(playlist, tracks: list.tracks)
+        trackCacheEdits += 1
     }
 
     /// What `addLocalFiles` does, awaited: the tracks of the audio files found, new or already added.

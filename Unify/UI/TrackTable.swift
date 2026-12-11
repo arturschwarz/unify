@@ -35,7 +35,7 @@ struct TrackTable: View {
             .width(36)
             TableColumn("Title") { row in
                 HStack(spacing: 12) {
-                    Artwork(url: row.music.imageURL, size: 44)
+                    Artwork(url: row.music.imageURL, size: 44).sourceBadge(row.music.source, artwork: 44)
                     HStack(spacing: 6) {
                         Text(row.music.title).lineLimit(1)
                             .fontWeight(player.current == row.music ? .semibold : .regular)
@@ -62,6 +62,9 @@ struct TrackTable: View {
         .contextMenu(forSelectionType: Int.self) { ids in
             if let first = ids.min() {
                 Button("Play") { player.play(tracks, startAt: first, context: context) }
+                Button("Add to Queue") {
+                    player.addToQueue(ids.sorted().filter(tracks.indices.contains).map { tracks[$0] })
+                }
                 playlistActions(ids)
             }
         } primaryAction: { ids in

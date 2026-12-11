@@ -774,6 +774,7 @@ struct CollectionView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom, spacing: 16) {
                 CoverArt(urls: cover.isEmpty ? playlistCover(from: list.tracks) : cover, size: 120)
+                    .sourceBadge(model.context(for: item)?.source, artwork: 120)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
                     titleView
@@ -797,7 +798,7 @@ struct CollectionView: View {
                 .help("Play")
                 .accessibilityLabel("Play")
                 Button {
-                    player.play(tracks.shuffled(), startAt: 0, context: context)
+                    player.play(tracks, startAt: 0, context: context, shuffled: true)
                 } label: {
                     Image(systemName: "shuffle")
                 }
