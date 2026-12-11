@@ -123,6 +123,9 @@ struct SettingsView: View {
 
             SettingsGroup(title: "About") {
                 SettingsRow("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                SettingsRow(label: "Introduction") {
+                    Button("Show Introduction") { model.showOnboarding() }
+                }
             }
         }
     }

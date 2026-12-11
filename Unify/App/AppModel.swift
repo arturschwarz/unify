@@ -179,6 +179,8 @@ final class AppModel {
     /// An added folder whose removal from Unify is being confirmed.
     var localFolderToRemove: Music?
     var notice: Notice?
+    /// Whether the introduction covers the window: at the first launch only (`OnboardingView`).
+    private(set) var onboarding = false
 
     init(history: ListeningHistory? = nil, local: LocalPlaylists? = nil, library: URL? = nil) {
         self.history = history ?? ListeningHistory(file: AppFiles.url("listening-history.json"))
@@ -193,6 +195,15 @@ final class AppModel {
             soundCloudPlaylists = saved.soundCloud
         }
         home.taste = { [unowned self] in self.tasteArtists() }
+        // Someone who used Unify before this introduction existed has playlists, plays or files: they
+        // skip it. Signed-in accounts are known only in `start`.
+        if !UserDefaults.standard.bool(forKey: Preferences.onboardingDone) {
+            if self.history.plays.isEmpty && self.local.all.isEmpty && LocalFiles.shared.all.isEmpty {
+                onboarding = true
+            } else {
+                UserDefaults.standard.set(true, forKey: Preferences.onboardingDone)
+            }
+        }
         // A downloaded local playlist follows its playlist: new songs are fetched, removed ones let go.
         self.local.onSave = { playlists in
             for collection in Downloads.shared.collections where collection.id.hasPrefix(LocalIDs.playlist) {
@@ -229,11 +240,24 @@ final class AppModel {
         spotifyUser = await SpotifySession.shared.username
         youtubeAccount = await YouTubeAccount.shared.info
         soundCloudAccount = await SoundCloud.shared.info
+        if onboarding && hasAccount { finishOnboarding() }
         Task { await home.refresh() }
         await refreshLibraries()
     }
 
     var hasAccount: Bool { spotifyUser != nil || youtubeAccount != nil || soundCloudAccount != nil }
+
+    /// Closes the introduction for good, signed in or not.
+    func finishOnboarding() {
+        onboarding = false
+        UserDefaults.standard.set(true, forKey: Preferences.onboardingDone)
+    }
+
+    /// Shows the introduction again, from Settings.
+    func showOnboarding() {
+        setNowPlaying(false)
+        onboarding = true
+    }
 
     func refreshLibraries() async {
         loadingLibraries = true

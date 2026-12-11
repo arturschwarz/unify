@@ -1,6 +1,6 @@
 # Unify
 
-**All your music. One beautiful Mac app.**
+**All your music. One Mac app.**
 
 **[Download Unify for Mac](https://github.com/arturschwarz/unify/releases/latest)** · macOS 15 Sequoia or later
 
@@ -44,7 +44,7 @@ playlists, and let Unify take care of finding something to play for every track.
   them.
 - **Suggestions** from YouTube Music, personal when you're signed in.
 
-### A beautiful player
+### The Unify Player
 
 - **The large player** puts the album art front and centre, with your queue alongside.
 - **Music videos.** Songs that have a video can switch to it with a single click, or open on it
@@ -146,6 +146,7 @@ of Melo's logic, Unify is a modified version of Melo under section 5 of the lice
 client list and decipher transforms come from the Android app's ports of Resona (MIT) and
 yt-dlp-android (MIT). `Unify/YouTube/Solver/` is [yt-dlp's EJS solver](https://github.com/yt-dlp/ejs)
 (Unlicense, bundling meriyah, ISC, and astring, MIT), as shipped with InnerTubeX; the files keep
-their notices.
+their notices. The Spotify, YouTube Music and SoundCloud logos in the introduction come from
+[Simple Icons](https://simpleicons.org) (CC0); they are trademarks of their owners.
 
 Screenshots show a made-up demo library. The artists, songs and accounts in them are fictional.

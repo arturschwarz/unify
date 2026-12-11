@@ -57,7 +57,13 @@ struct ContentView: View {
                     .transition(.opacity)
             }
         }
-        .toolbar(model.videoFullScreen ? .hidden : .automatic, for: .windowToolbar)
+        .overlay {
+            if model.onboarding {
+                OnboardingView()
+                    .transition(.opacity)
+            }
+        }
+        .toolbar(model.videoFullScreen || model.onboarding ? .hidden : .automatic, for: .windowToolbar)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
             model.windowLeftFullScreen()
         }

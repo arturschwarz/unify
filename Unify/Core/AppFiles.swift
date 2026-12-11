@@ -54,4 +54,6 @@ enum Preferences {
     static let equalizerGains = "equalizer.gains"
     /// How many seconds the end of a song and the start of the next overlap; 0 for none.
     static let crossfade = "player.crossfade"
+    /// Whether the introduction shown at the first launch was finished or skipped.
+    static let onboardingDone = "onboarding.done"
 }
