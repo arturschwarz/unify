@@ -96,7 +96,8 @@ playlists, and let Unify take care of finding something to play for every track.
 ## Private by design
 
 Unify runs entirely on your Mac. Your listening history and your own playlists are kept on your
-computer, never uploaded anywhere. Your sign-ins are stored safely in the macOS keychain.
+computer, never uploaded anywhere. Your sign-ins are stored safely in the macOS keychain. See
+[PRIVACY.md](PRIVACY.md) for the details.
 
 ## Requirements
 
@@ -144,6 +145,30 @@ fits together, and the work of figuring out how each service can be reached. Uni
 logic over from Kotlin for Android to Swift for macOS, with an interface of its own and features
 built for the Mac. All credit for the original app goes to Melo's authors. If you have an Android
 phone, go give Melo a try, and a star.
+
+## Disclaimer and legal
+
+Unify is an independent, community-built player. It is not affiliated with, endorsed by or
+connected to Spotify, Google, YouTube, SoundCloud or any of their parent companies.
+
+- **No music is hosted.** Unify has no servers holding music. It plays the files on your Mac and
+  streams from YouTube Music and SoundCloud, which your Mac reaches directly, with your own account
+  if you sign in.
+- **Spotify is metadata only.** Unify reads your Spotify library, playlists and recommendations. It
+  never streams audio from Spotify; every Spotify track plays from its YouTube Music match.
+- **Nothing is unlocked.** Unify does not unlock anything your account does not have. Downloads stay
+  inside Unify for offline listening.
+- **Research, education and fair use.** Unify is made for personal research, educational and
+  fair-use purposes. You are responsible for making sure the way you use it fits the copyright law
+  where you live and the terms of the services you connect to, including YouTube's Terms of Service.
+- **No guarantees.** Services can change without notice and stop a feature from working. Unify is
+  provided as is, without warranty, as set out in sections 15 and 16 of the [license](LICENSE).
+- **Copyleft.** Unify is free software under the GNU General Public License v3. Anyone may share or
+  sell copies, as long as they pass on the full source under the same license.
+
+Third-party names and marks belong to their owners. For data and privacy, see
+[PRIVACY.md](PRIVACY.md). Unify sends no crash reports, analytics or usage data: it talks only to
+the services you use.
 
 ## License
 

@@ -1,0 +1,77 @@
+# Privacy
+
+**The short version:** Unify has no servers and collects nothing. It runs on your Mac and talks
+only to the music services you use. There is no Unify account, no analytics, no crash reporting,
+no advertising and no tracking. Nothing you do in Unify is sent to its developer.
+
+## What stays on your Mac
+
+Everything Unify keeps is stored on your Mac, in these places:
+
+| What | Where |
+| --- | --- |
+| Your listening history, your own playlists, downloaded songs, the music folders you added, and the list of your services' playlists | `~/Library/Application Support/Unify` |
+| Cover art, and the song you stopped at so Unify can pick up where you left off | `~/Library/Caches/de.arturschwarz.unify` |
+| Your settings, and what Unify remembers to work faster: which YouTube Music song matches a Spotify track, a random device ID for Spotify, a visitor ID from YouTube and SoundCloud's public client ID | Unify's preferences (`de.arturschwarz.unify`) |
+| Your sign-ins: Spotify's stored credential, your Google session for YouTube Music, your SoundCloud tokens | The macOS keychain only, never in files or logs |
+
+Your listening history is used only to arrange the Home page: what you played lately, your top
+artists and playlists, and new music from the artists you like. It never leaves your Mac.
+
+The sign-in windows keep nothing on disk: their cookies and website data exist only while the window
+is open. Unify reads nothing from your web browsers.
+
+## What the services receive
+
+Unify connects from your Mac directly to the services below, without any server in between. Each
+service handles what it receives under its own privacy policy.
+
+**Spotify** ([privacy policy](https://www.spotify.com/legal/privacy-policy/))
+- Your sign-in, and requests for your library, playlists, Liked Songs, recommendations, profile and
+  searches.
+- Like Spotify's own Android app, a description of the device: your Mac's model identifier (such
+  as `Mac15,6`), its screen size and macOS version, and a random device ID made by Unify.
+- When you sign in with a password, Unify sends it to Spotify once and keeps only the credential
+  Spotify returns.
+
+**YouTube Music and Google** ([privacy policy](https://policies.google.com/privacy))
+- Searches, the Home page's suggestions, new releases and artist pages, and the audio and music
+  videos you play.
+- To play a Spotify song, Unify searches YouTube Music for its title and artist.
+- To find new music for you, Unify looks up the artists you play and keep on YouTube Music.
+- When you are signed in to YouTube Music, these requests are made with your Google account, so
+  Google sees them as your account's activity. Google may restrict accounts it sees used by other
+  apps.
+
+**SoundCloud** ([privacy policy](https://soundcloud.com/pages/privacy))
+- Your sign-in, searches, your likes and playlists, and the songs you play.
+
+**Cover art** is loaded from the services' image servers.
+
+Signing in to YouTube Music, SoundCloud or Spotify with Google happens on the service's own sign-in
+page, in a browser window inside Unify. Unify does not see the password you type there.
+
+## What does not leave your Mac
+
+- Your listening history and your own playlists.
+- The audio files on your Mac and the folders you added.
+- Your downloads.
+
+macOS itself may contact Apple the first time you open Unify, to confirm that Apple has checked the
+app (notarization). That is part of macOS, not of Unify.
+
+## Removing your data
+
+- **Sign out** of a service in Settings → Account Settings. This deletes that sign-in from the
+  keychain.
+- **Clear your listening history** in Settings → Listening History.
+- **Remove playlists, music folders and downloads** in Unify. Removing a music folder leaves the
+  files on your Mac untouched.
+- **Remove everything:** quit Unify, delete `~/Library/Application Support/Unify` and
+  `~/Library/Caches/de.arturschwarz.unify`, run `defaults delete de.arturschwarz.unify` in Terminal,
+  and delete the items named `de.arturschwarz.unify` in Keychain Access.
+
+## Changes
+
+This policy is part of Unify's source code, so every change to it is visible in the repository's
+history. If you have a question about your privacy in Unify, please open an issue on GitHub.
