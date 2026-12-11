@@ -59,7 +59,15 @@ rm -rf "$staging" "$dmg"
 mkdir -p "$staging"
 ditto "$app" "$staging/Unify.app"
 ln -s /Applications "$staging/Applications"
-hdiutil create -volname "Unify $version" -srcfolder "$staging" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null
+# hdiutil sometimes finds the folder busy (Spotlight or a security scan reading it): wait and retry.
+for attempt in 1 2 3 4 5; do
+  if hdiutil create -volname "Unify $version" -srcfolder "$staging" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null; then
+    break
+  fi
+  [ "$attempt" -lt 5 ] || { echo "Could not make the disk image." >&2; exit 1; }
+  echo "hdiutil failed (attempt $attempt); retrying in 5 seconds."
+  sleep 5
+done
 rm -rf "$staging"
 codesign --force --timestamp -s "$identity" "$dmg"
 
