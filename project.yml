@@ -12,7 +12,8 @@ settings:
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ""
-    ENABLE_HARDENED_RUNTIME: NO
+    # Required for notarization, which a Developer ID release needs (see scripts/release.sh).
+    ENABLE_HARDENED_RUNTIME: YES
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
@@ -24,6 +25,12 @@ targets:
       Release: Config/Signing.xcconfig
     sources:
       - path: Unify
+    entitlements:
+      path: Unify/Unify.entitlements
+      properties:
+        # JavaScriptCore runs YouTube's player script and yt-dlp's solver; under the hardened
+        # runtime it may compile JavaScript only with this.
+        com.apple.security.cs.allow-jit: true
     info:
       path: Unify/Info.plist
       properties:

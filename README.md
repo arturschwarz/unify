@@ -2,6 +2,8 @@
 
 **All your music. One beautiful Mac app.**
 
+**[Download Unify for Mac](https://github.com/arturschwarz/unify/releases/latest)** · macOS 15 Sequoia or later
+
 Your playlists live on Spotify. Your favourite remixes are on SoundCloud. That one live version only
 exists on YouTube Music. Unify brings them together in one fast, native player for macOS, so you can
 stop switching apps and just press play.
@@ -99,47 +101,32 @@ computer, never uploaded anywhere. Your sign-ins are stored safely in the macOS 
 
 ## Installation
 
-Unify is built from source with Xcode. It takes a few minutes, and you only need to do it once.
+1. **Download** `Unify-<version>.dmg` from the
+   [latest release](https://github.com/arturschwarz/unify/releases/latest).
+2. **Open the DMG** and drag **Unify** onto the **Applications** folder next to it.
+3. **Open Unify** from Launchpad or your Applications folder. macOS asks once whether you want to
+   open an app downloaded from the internet: click **Open**. Unify is signed and notarized by Apple.
+4. **Bring your music.** Click the account button in the top right corner (or press ⌘,), open
+   **Account Settings** and sign in to the services you use.
 
-1. **Install the tools.** Install [Xcode 26](https://apps.apple.com/app/xcode/id497799835) or later
-   from the App Store and open it once to finish its setup. Then install
-   [Homebrew](https://brew.sh) if you don't have it, and use it to install XcodeGen:
+**Updating:** download the new DMG and drag Unify onto Applications again, replacing the old copy.
+Your playlists, history and settings stay where they are.
 
-   ```sh
-   brew install xcodegen
-   ```
+### Building from source
 
-2. **Download Unify.**
+If you'd rather build Unify yourself, you need [Xcode 26](https://apps.apple.com/app/xcode/id497799835)
+or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`):
 
-   ```sh
-   git clone https://github.com/arturschwarz/unify.git
-   cd unify
-   ```
+```sh
+git clone https://github.com/arturschwarz/unify.git
+cd unify
+xcodegen generate
+xcodebuild -project Unify.xcodeproj -scheme Unify -configuration Release -derivedDataPath build build
+cp -R build/Build/Products/Release/Unify.app /Applications/
+```
 
-3. **Build the app.**
-
-   ```sh
-   xcodegen generate
-   xcodebuild -project Unify.xcodeproj -scheme Unify -configuration Release -derivedDataPath build build
-   ```
-
-4. **Move it to your Applications folder.**
-
-   ```sh
-   cp -R build/Build/Products/Release/Unify.app /Applications/
-   ```
-
-5. **Open Unify** from Launchpad or your Applications folder. Click the account button in the top
-   right corner (or press ⌘,), open **Account Settings** and sign in to the services you use.
-
-**If you got a ready-made copy of Unify.app** from someone else, drag it into your Applications
-folder instead. The first time you open it, macOS may say it cannot check the app for malicious
-software. If it does, open **System Settings → Privacy & Security**, scroll down and click
-**Open Anyway**.
-
-**Updating:** run `git pull` in the `unify` folder, then repeat steps 3 and 4. Each build is signed
-on your own Mac, so after an update Unify may not be allowed to read your saved sign-ins. If your
-playlists are missing, sign in again in **Account Settings**.
+A copy you build yourself is signed on your own Mac. When you switch between it and a downloaded
+release, Unify may not be allowed to read your saved sign-ins: sign in again in **Account Settings**.
 
 ## Credits
 
