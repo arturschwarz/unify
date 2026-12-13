@@ -57,6 +57,41 @@ final class LiveServiceTests: XCTestCase {
         player.togglePlayPause()
     }
 
+    /// A song of an hour or more starts as quickly as a short one, without the whole file read first,
+    /// and a seek far into it plays with sound at once.
+    func testLongYouTubeTrackStartsQuicklyWithSoundAfterASeek() async throws {
+        let found = try await YouTubeMusic.shared.search("1 hour relaxing piano music")
+        let long = try XCTUnwrap(found.first { $0.id.hasPrefix(YouTubeIDs.track) && $0.durationMs >= 3_600_000 },
+                                 "a track of an hour or more")
+        let player = Player.shared
+        player.volume = 0
+        let started = Date()
+        player.play([long], startAt: 0)
+        try await waitForPlayback(player, track: long, timeout: 120)
+        let startup = Date().timeIntervalSince(started)
+        let traffic = try XCTUnwrap(player.loader?.traffic)
+        print("live: requests", traffic.requests.prefix(8).map { "\($0.offset)+\($0.length.map(String.init) ?? "end")" })
+        print("live: \(long.title), \(long.durationMs / 60_000) min: playing after \(String(format: "%.1f", startup)) s, \(traffic.bytes) bytes read")
+        XCTAssertEqual(player.duration, Double(long.durationMs) / 1000, accuracy: 2, "the song's own length")
+        // Reading the whole file first took over 30 s for this song; the time left depends on the
+        // network, the bytes read do not.
+        XCTAssertLessThan(startup, 15, "a long song starts without waiting for the whole file")
+        XCTAssertLessThan(traffic.bytes, 8_000_000, "only the fragments' headers and the start are read before it plays")
+        try await assertSound(player, label: "at the start of a long song")
+
+        let far = (player.duration * 0.8).rounded()
+        let seeking = Date()
+        player.seek(to: far)
+        while player.position < far + 0.5, Date().timeIntervalSince(seeking) < 20 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let after = try XCTUnwrap(player.loader?.traffic.bytes)
+        print("live: seek to \(Int(far)) s playing after \(String(format: "%.1f", Date().timeIntervalSince(seeking))) s, \(after) bytes read")
+        try await assertSound(player, label: "after a seek to \(Int(far)) s of a long song")
+        XCTAssertLessThan(after, 16_000_000, "the seek reads from there on, not everything before it")
+        player.togglePlayPause()
+    }
+
     /// The equalizer runs in the same tap the meter reads: with a preset on, there is still sound after
     /// a seek, measured after the equalizer.
     func testEqualizedYouTubeSignalAfterSeek() async throws {

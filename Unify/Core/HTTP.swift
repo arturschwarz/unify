@@ -13,7 +13,13 @@ struct HTTPFailure: LocalizedError {
 /// Plain HTTP over a session that keeps no cookies of its own: each service sends exactly the
 /// cookies and tokens it is given, nothing a previous answer left behind.
 enum HTTP {
-    static let session: URLSession = {
+    static let session = makeSession(connectionsPerHost: 6)
+
+    /// The same kind of session with more connections to one host, for many small reads that are
+    /// all needed at once (the headers of a long song's fragments).
+    static let wideSession = makeSession(connectionsPerHost: 16)
+
+    private static func makeSession(connectionsPerHost: Int) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
@@ -21,9 +27,9 @@ enum HTTP {
         configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 60
-        configuration.httpMaximumConnectionsPerHost = 6
+        configuration.httpMaximumConnectionsPerHost = connectionsPerHost
         return URLSession(configuration: configuration, delegate: NoRedirects.shared, delegateQueue: nil)
-    }()
+    }
 
     /// Sends [request]; any status outside 200–299 throws with the status attached.
     static func data(_ request: URLRequest, _ operation: String) async throws -> (Data, HTTPURLResponse) {
