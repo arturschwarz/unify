@@ -10,12 +10,19 @@ struct TrackTable: View {
     /// While a search narrows the list: where each track shown is in the whole list, so rows keep their
     /// numbers and removing a row takes out the right song.
     var places: [Int]?
-    /// The whole list as ordered, when [tracks] is part of it.
-    var listed: [Music]?
+    /// How the list is ordered: the column headers show a column sort and set one.
+    @Binding var order: TrackOrder
 
     private struct Row: Identifiable {
         let id: Int
         let music: Music
+
+        // What the columns sort by.
+        var title: String { music.title }
+        var artist: String { music.subtitle }
+        var album: String { music.album }
+        var source: String { music.source.label }
+        var durationMs: Int { music.durationMs }
     }
 
     @State private var selection = Set<Int>()
@@ -24,7 +31,7 @@ struct TrackTable: View {
         let rows = tracks.enumerated().map { Row(id: $0.offset, music: $0.element) }
         // Read here, so each song that finishes downloading redraws the rows with its mark at once.
         let downloaded = Downloads.shared.manifest.tracks
-        Table(rows, selection: $selection) {
+        Table(rows, selection: $selection, sortOrder: sortOrder) {
             TableColumn("") { row in
                 if player.current == row.music {
                     NowPlayingMark(playing: player.isPlaying)
@@ -33,7 +40,7 @@ struct TrackTable: View {
                 }
             }
             .width(36)
-            TableColumn("Title") { row in
+            TableColumn("Title", value: \.title, comparator: .localizedStandard) { row in
                 HStack(spacing: 12) {
                     Artwork(url: row.music.imageURL, size: 44).sourceBadge(row.music.source, artwork: 44)
                     HStack(spacing: 6) {
@@ -47,20 +54,20 @@ struct TrackTable: View {
                 .rowForeground()
             }
             .width(min: 160, ideal: 240)
-            TableColumn("Artist") { row in Text(row.music.subtitle).lineLimit(1).foregroundStyle(.secondary).rowForeground() }
-            TableColumn("Album") { row in Text(row.music.album).lineLimit(1).foregroundStyle(.secondary).rowForeground() }
-            TableColumn("Source") { row in Text(row.music.source.label).foregroundStyle(.secondary).rowForeground() }
+            TableColumn("Artist", value: \.artist, comparator: .localizedStandard) { row in ArtistLinks(model: model, music: row.music).lineLimit(1) }
+            TableColumn("Album", value: \.album, comparator: .localizedStandard) { row in Text(row.music.album).lineLimit(1).foregroundStyle(.secondary).rowForeground() }
+            TableColumn("Source", value: \.source, comparator: .localizedStandard) { row in Text(row.music.source.label).foregroundStyle(.secondary).rowForeground() }
                 .width(min: 100, ideal: 116, max: 140)
             TableColumn("") { row in LikeButton(model: model, music: row.music) }
                 .width(30)
-            TableColumn("Time") { row in Text(row.music.duration).monospacedDigit().foregroundStyle(.secondary).rowForeground() }
+            TableColumn("Time", value: \.durationMs) { row in Text(row.music.duration).monospacedDigit().foregroundStyle(.secondary).rowForeground() }
                 .width(min: 50, ideal: 64, max: 80)
         }
         // The page's ground shows through, not the table's own. Rows have no striped, rounded bands and
         // no lines between them.
         .alternatingRowBackgrounds(.disabled)
         .scrollContentBackground(.hidden)
-        .overlay(alignment: .topLeading) { RowSeparatorRemover().frame(width: 1, height: 1).allowsHitTesting(false) }
+        .overlay(alignment: .topLeading) { RowSeparatorRemover(list: tracks).frame(width: 1, height: 1).allowsHitTesting(false) }
         .contextMenu(forSelectionType: Int.self) { ids in
             if let first = ids.min() {
                 Button("Play") { player.play(tracks, startAt: first, context: context) }
@@ -74,6 +81,33 @@ struct TrackTable: View {
         }
         // Rows are numbered by position: a new order must not keep the old selection.
         .onChange(of: tracks) { selection.removeAll() }
+    }
+
+    /// The order as the table's sort: a column sort is shown on its header. The rows come sorted already
+    /// (the list is played in the order shown), so the table only reports clicks. A click on the sorted
+    /// column turns it around, and from descending back to the list's own order.
+    private var sortOrder: Binding<[KeyPathComparator<Row>]> {
+        Binding {
+            order.column.map { [Self.comparator($0, ascending: order.ascending)] } ?? []
+        } set: { comparators in
+            guard let first = comparators.first,
+                  let column = TrackColumn.allCases.first(where: { Self.comparator($0, ascending: true).keyPath == first.keyPath })
+            else { return }
+            let ascending = first.order == .forward
+            order = order == .column(column, ascending: false) && ascending ? .original : .column(column, ascending: ascending)
+        }
+    }
+
+    /// The comparator of [column]'s header, made as its `TableColumn` makes it.
+    private static func comparator(_ column: TrackColumn, ascending: Bool) -> KeyPathComparator<Row> {
+        let order: SortOrder = ascending ? .forward : .reverse
+        return switch column {
+        case .title: KeyPathComparator(\Row.title, comparator: .localizedStandard, order: order)
+        case .artist: KeyPathComparator(\Row.artist, comparator: .localizedStandard, order: order)
+        case .album: KeyPathComparator(\Row.album, comparator: .localizedStandard, order: order)
+        case .source: KeyPathComparator(\Row.source, comparator: .localizedStandard, order: order)
+        case .duration: KeyPathComparator(\Row.durationMs, order: order)
+        }
     }
 
     /// A small mark after a song's title when it is on this Mac (it plays from there, wherever it is
@@ -138,7 +172,7 @@ private struct NowPlayingMark: View {
         }
         if let context, model.local.playlist(context.id) != nil {
             Button("Remove from \(context.title)", role: .destructive) {
-                model.removeRows(Set(ids.map { places?[$0] ?? $0 }), of: listed ?? tracks, from: context.id)
+                model.removeRows(Set(ids.map { places?[$0] ?? $0 }), from: context.id)
             }
         }
     }
@@ -147,8 +181,13 @@ private struct NowPlayingMark: View {
 /// Hides the lines AppKit draws between the rows of the table beside it, which SwiftUI's `Table` has no
 /// setting for. Each row view holds a separator view; it is made transparent (AppKit shows and hides it
 /// itself) in every row there is, again whenever rows may have been made: on scrolling, resizing, a
-/// new selection and each update. Should the view be named otherwise one day, the lines come back.
+/// new selection and a new list. Should the view be named otherwise one day, the lines come back.
 private struct RowSeparatorRemover: NSViewRepresentable {
+    /// Only compared, never read: without a value that changes, SwiftUI skips `updateNSView`, and the
+    /// rows of songs that arrive after the page opens (a playlist that fits on screen neither scrolls nor
+    /// resizes the table) keep their lines.
+    let list: [Music]
+
     func makeNSView(context: Context) -> Remover { Remover() }
     func updateNSView(_ view: Remover, context: Context) { view.hideSoon() }
     static func dismantleNSView(_ view: Remover, coordinator: ()) { view.stop() }
@@ -156,6 +195,8 @@ private struct RowSeparatorRemover: NSViewRepresentable {
     final class Remover: NSView {
         private weak var table: NSTableView?
         private var observers: [NSObjectProtocol] = []
+        /// Passes in a row that found rows but no row views yet; bounded, for a table never laid out.
+        private var retries = 0
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -175,10 +216,20 @@ private struct RowSeparatorRemover: NSViewRepresentable {
         private func hide() {
             guard window != nil else { return }
             if table == nil, let found = nearestTable() { watch(found) }
-            table?.enumerateAvailableRowViews { row, _ in
+            guard let table else { return }
+            var rowViews = 0
+            table.enumerateAvailableRowViews { row, _ in
+                rowViews += 1
                 for view in row.subviews where String(describing: type(of: view)).contains("RowSeparator") {
                     view.alphaValue = 0
                 }
+            }
+            // Rows the table has not made views for yet: try again once it has laid them out.
+            if rowViews == 0, table.numberOfRows > 0, retries < 20 {
+                retries += 1
+                hideSoon()
+            } else {
+                retries = 0
             }
         }
 

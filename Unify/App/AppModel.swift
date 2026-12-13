@@ -3,6 +3,16 @@ import Foundation
 import SwiftUI
 import Observation
 
+/// An artist whose page is opened: by name, with what tells their Spotify artist apart from others of
+/// that name where it is known.
+struct ArtistRef: Hashable {
+    let name: String
+    /// Their Spotify artist URI, when the page is opened from a Spotify artist.
+    var spotifyID: String?
+    /// A Spotify track that credits them: its credits link the artist under this name.
+    var track: String?
+}
+
 /// Songs on their way to a playlist, while the playlist is chosen.
 struct PlaylistAddition: Identifiable {
     let id = UUID()
@@ -21,8 +31,8 @@ enum SidebarItem: Hashable {
     /// A folder of Local Audio Files: one added from this Mac, or Added Files (`LocalFileIDs.addedFiles`).
     case localFolder(String)
     case playlist(Music)
-    /// The songs heard by an artist, from the listening history.
-    case artist(String)
+    /// An artist's page: from Spotify where it knows them, and the songs heard by them.
+    case artist(ArtistRef)
 
     /// A playlist's page is the same page when its name or song count changes: the sidebar keeps it
     /// highlighted and the page keeps its place.
@@ -39,7 +49,7 @@ enum SidebarItem: Hashable {
         case .localFolder(let id): "folder.\(id)"
         case .soundCloudLikes: "liked.soundcloud"
         case .playlist(let playlist): "playlist.\(playlist.id)"
-        case .artist(let name): "artist.\(name)"
+        case .artist(let artist): "artist.\(artist.name.lowercased())"
         }
     }
 
@@ -70,7 +80,19 @@ final class AppModel {
         case failed(String)
     }
 
-    var selection: SidebarItem? = .home
+    /// The page shown. Each page left is remembered, whether by the sidebar or a link, so Back returns
+    /// to it.
+    var selection: SidebarItem? = .home {
+        didSet {
+            guard !goingBack, let oldValue, selection != oldValue else { return }
+            visited.append(oldValue)
+            if visited.count > Self.visitedLimit { visited.removeFirst(visited.count - Self.visitedLimit) }
+        }
+    }
+    /// The pages left, the latest last.
+    private(set) var visited: [SidebarItem] = []
+    @ObservationIgnored private var goingBack = false
+    private static let visitedLimit = 100
     /// Whether the large player covers the window.
     private(set) var nowPlayingShown = false
     /// Whether the large player has finished sliding up. What it would only add on the way waits,
@@ -125,6 +147,30 @@ final class AppModel {
     func open(_ item: SidebarItem) {
         if nowPlayingShown { setNowPlaying(false) }
         selection = item
+    }
+
+    var canGoBack: Bool { visited.contains(where: isOpenable) }
+
+    /// Returns to the page shown before this one, passing over pages gone since (a playlist removed, an
+    /// account signed out).
+    func goBack() {
+        while let previous = visited.popLast() {
+            guard isOpenable(previous), previous != selection else { continue }
+            goingBack = true
+            defer { goingBack = false }
+            open(previous)
+            return
+        }
+    }
+
+    private func isOpenable(_ item: SidebarItem) -> Bool {
+        switch item {
+        case .playlist(let playlist): canOpen(playlist)
+        case .localFolder(let id): id == LocalFileIDs.addedFiles || LocalFiles.shared.folder(id) != nil
+        case .spotifyLiked: spotifyUser != nil
+        case .soundCloudLikes: soundCloudAccount != nil
+        case .home, .search, .settings, .accounts, .artist: true
+        }
     }
 
     /// The text of the header's search field, kept while other pages are shown.
@@ -492,7 +538,7 @@ final class AppModel {
     /// The list of [item] if it needs no request: already read, or kept on this Mac.
     func cachedList(for item: SidebarItem) -> TrackList? {
         _ = trackCacheEdits
-        if case .artist(let name) = item { return TrackList(tracks: history.tracks(by: name)) }
+        if case .artist(let artist) = item { return TrackList(tracks: history.tracks(by: artist.name)) }
         if case .localFolder(let id) = item {
             let files = LocalFiles.shared.files(in: id)
             return TrackList(tracks: files.map(\.music), addedAt: files.map(\.addedAt))
@@ -569,6 +615,9 @@ final class AppModel {
         case .soundCloudLikes:
             return try await SoundCloud.shared.likes()
         case .playlist(let playlist):
+            if playlist.id.hasPrefix("spotify:album:") {
+                return try await SpotifyCatalog.shared.albumTracks(playlist.id)
+            }
             if playlist.id.hasPrefix("spotify:") {
                 return try await SpotifyCatalog.shared.playlistTracks(playlist.id)
             }
@@ -651,12 +700,19 @@ final class AppModel {
         }
     }
 
+    /// The page of the artist named [name] among the credits of [track].
+    func openArtist(_ name: String, of track: Music) {
+        open(.artist(ArtistRef(name: name, track: track.id.hasPrefix("spotify:track:") ? track.id : nil)))
+    }
+
     /// The page of a playlist, album or artist.
     func page(for music: Music) -> SidebarItem {
         if music.id == SpotifyCollectionIDs.liked { return .spotifyLiked }
         if music.id == SoundCloudIDs.likes { return .soundCloudLikes }
         if music.id.hasPrefix(LocalFileIDs.folder) { return .localFolder(music.id) }
-        if music.kind == .artist { return .artist(music.title) }
+        if music.kind == .artist {
+            return .artist(ArtistRef(name: music.title, spotifyID: music.id.hasPrefix("spotify:artist:") ? music.id : nil))
+        }
         // The library's own row, so the sidebar highlights it.
         let library = spotifyPlaylists + youtubePlaylists + soundCloudPlaylists + local.all.map(\.music)
         return .playlist(library.first { $0.id == music.id } ?? music)
@@ -736,12 +792,11 @@ final class AppModel {
     }
 
     /// Removes the rows [rows] of a local playlist's page, which lists [shown] in the chosen order.
-    func removeRows(_ rows: Set<Int>, of shown: [Music], from id: String) {
+    /// Takes rows of the page out of a local playlist: [rows] are places in the list as the page orders it.
+    func removeRows(_ rows: Set<Int>, from id: String) {
         guard let playlist = local.playlist(id) else { return }
-        // The page lists the playlist as it is or backwards (it has no dates), so rows map to places.
-        let backwards = order(for: .playlist(playlist.music)) != .original
-        let places = Set(rows.map { backwards ? shown.count - 1 - $0 : $0 })
-        local.remove(at: places, from: id)
+        let listed = TrackList(tracks: playlist.tracks).places(order(for: .playlist(playlist.music)))
+        local.remove(at: Set(rows.filter(listed.indices.contains).map { listed[$0] }), from: id)
     }
 
     // MARK: Local audio files

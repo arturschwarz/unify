@@ -9,6 +9,8 @@ struct SearchView: View {
     @State private var searching = false
     @State private var handledSubmissions = 0
     @State private var searchedScope: Scope = .all
+    /// The results as found, or sorted by a column of the table.
+    @State private var order = TrackOrder.original
 
     enum Scope: String, CaseIterable, Identifiable {
         case all = "All", spotify = "Spotify", youtube = "YouTube Music", soundCloud = "SoundCloud", files = "Local Files"
@@ -109,7 +111,7 @@ struct SearchView: View {
                 Button("Account Settings") { model.open(.accounts) }
             }
         } else if let outcome, !outcome.tracks.isEmpty {
-            TrackTable(tracks: outcome.tracks)
+            TrackTable(tracks: TrackList(tracks: outcome.tracks).ordered(order), order: $order)
         } else if searching {
             ProgressView("Searching…")
         } else if let outcome, !outcome.errors.isEmpty {

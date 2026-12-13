@@ -49,6 +49,14 @@ struct Music: Identifiable, Hashable, Codable {
 
     /// An audio file on this Mac: it plays from there and always counts as downloaded.
     var isLocalFile: Bool { id.hasPrefix(LocalFileIDs.track) }
+
+    /// The artists a track credits, each with a page of their own. Spotify lists its credits joined by
+    /// commas; the other services and audio files give one credit, kept whole.
+    var artistNames: [String] {
+        guard kind == .track, !subtitle.trimmed.isEmpty else { return [] }
+        guard source == .spotify else { return [subtitle.trimmed] }
+        return subtitle.components(separatedBy: ", ").map(\.trimmed).filter { !$0.isEmpty }
+    }
 }
 
 enum YouTubeIDs {

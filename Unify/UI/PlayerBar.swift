@@ -13,7 +13,7 @@ struct PlayerBar: View {
                 Artwork(url: player.current?.imageURL, size: 52)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(player.current?.title ?? "Not playing").font(.headline).lineLimit(1)
-                    NowPlayingSubtitle(font: .subheadline)
+                    NowPlayingSubtitle(model: model, font: .subheadline)
                 }
                 if let current = player.current { LikeButton(model: model, music: current, size: 14) }
             }
@@ -101,17 +101,25 @@ struct LikeButton: View {
     }
 }
 
-/// The artist and service of the current track, or the player's error in red.
+/// The artist and service of the current track, or the player's error in red. Given the [model], each
+/// artist's name opens their page.
 struct NowPlayingSubtitle: View {
     @Environment(Player.self) private var player
+    var model: AppModel?
     let font: Font
 
     var body: some View {
-        // A local file may have no artist: then only where it comes from.
-        Text(player.message ?? player.current.map { [$0.subtitle, $0.source.label].filter { !$0.isEmpty }.joined(separator: " · ") } ?? "")
-            .font(font)
-            .foregroundStyle(player.message == nil ? Color.secondary : Color.red)
-            .lineLimit(1)
+        Group {
+            if player.message == nil, let model, let current = player.current, !current.artistNames.isEmpty {
+                ArtistLinks(model: model, music: current, suffix: " · \(current.source.label)")
+            } else {
+                // A local file may have no artist: then only where it comes from.
+                Text(player.message ?? player.current.map { [$0.subtitle, $0.source.label].filter { !$0.isEmpty }.joined(separator: " · ") } ?? "")
+                    .foregroundStyle(player.message == nil ? Color.secondary : Color.red)
+            }
+        }
+        .font(font)
+        .lineLimit(1)
     }
 }
 

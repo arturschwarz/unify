@@ -195,3 +195,43 @@ struct CircleIconButtonStyle: ButtonStyle {
         }
     }
 }
+
+/// A search field as the app draws it, in the header and on a list's page: a magnifier, the text and a
+/// clear button, in a capsule of the card colour, outlined in the theme's ink while it has the focus.
+struct SearchField: View {
+    let prompt: String
+    @Binding var text: String
+    var focus: FocusState<Bool>.Binding
+    var width: CGFloat
+    var height: CGFloat
+    /// The clear button's name, and whether it shows with nothing typed (where it closes the field).
+    var clearLabel = "Clear"
+    var clearsWhenEmpty = false
+    var onClear: () -> Void
+    var onSubmit: () -> Void = {}
+    var onExit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(prompt, text: $text)
+                .textFieldStyle(.plain)
+                .focused(focus)
+                .onSubmit(onSubmit)
+                .onExitCommand(perform: onExit)
+            if clearsWhenEmpty || !text.isEmpty {
+                Button(action: onClear) {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(clearLabel)
+                .accessibilityLabel(clearLabel)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .frame(width: width, height: height)
+        .background(Capsule().fill(Theme.card))
+        .overlay(Capsule().strokeBorder(focus.wrappedValue ? Theme.ink.opacity(0.7) : .clear, lineWidth: 1))
+    }
+}

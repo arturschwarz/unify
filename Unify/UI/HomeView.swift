@@ -146,10 +146,6 @@ struct HomeView: View {
     private func open(_ item: Music, in shelf: [Music]) {
         if item.kind == .track {
             play(item, in: shelf)
-        } else if item.kind == .artist && item.source == .youtubeMusic {
-            // Unify has no artist pages: the artist's songs are searched.
-            model.searchQuery = item.title
-            model.open(.search)
         } else {
             model.open(model.page(for: item))
         }
@@ -160,6 +156,7 @@ struct HomeView: View {
             let tracks = shelf.filter { $0.kind == .track }
             player.play(tracks, startAt: tracks.firstIndex(of: item) ?? 0)
         } else if item.kind == .artist && item.source == .youtubeMusic {
+            // Their page has the songs to play: the history may have none of theirs.
             open(item, in: shelf)
         } else {
             model.play(model.page(for: item))
@@ -227,7 +224,7 @@ private struct ShortcutTile: View {
         case .soundCloudLikes: "SoundCloud Likes"
         case .localFolder(let id): LocalFiles.shared.name(of: id)
         case .playlist(let playlist): playlist.title
-        case .artist(let name): name
+        case .artist(let artist): artist.name
         case .home, .search, .settings, .accounts: ""
         }
     }
@@ -265,7 +262,7 @@ private struct PlayCircle: View {
 }
 
 /// A titled row of covers, as many as fit the width; "Show All" unfolds the rest.
-private struct HomeShelfView: View {
+struct HomeShelfView: View {
     let title: String
     let items: [Music]
     let width: CGFloat

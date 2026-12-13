@@ -240,7 +240,7 @@ final class DownloadsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: xFile.path), "only Trip held it: its file is deleted")
         XCTAssertFalse(Downloads.shared.isDownloaded(x.id))
 
-        model.removeRows([0], of: try XCTUnwrap(model.local.playlist(trip.id)).tracks, from: trip.id)
+        model.removeRows([0], from: trip.id)
         XCTAssertTrue(FileManager.default.fileExists(atPath: yFile.path), "Other still holds it")
         XCTAssertTrue(Downloads.shared.isDownloaded(y.id))
 

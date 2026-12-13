@@ -122,20 +122,26 @@ struct NowPlayingView: View {
         .disabled(!hasVideo)
     }
 
+    /// The width of the like button beside the title (an 18 point heart in its 28 point frame).
+    private static let heartSlot: CGFloat = 28
+
     private var details: some View {
         VStack(spacing: 18) {
             VStack(spacing: 4) {
-                Text(player.current?.title ?? "Not playing")
-                    .font(.title.bold())
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    // The heart stands beside the title without pushing it off the middle.
-                    .overlay(alignment: .trailing) {
-                        if let current = player.current {
-                            LikeButton(model: model, music: current, size: 18).alignmentGuide(.trailing) { $0[.leading] - 4 }
-                        }
+                // The heart has a place of its own beside the title, and an empty one of the same width on
+                // the other side keeps the title in the middle: a long title wraps before it, never under it.
+                HStack(spacing: 4) {
+                    Color.clear.frame(width: Self.heartSlot, height: 1)
+                    Text(player.current?.title ?? "Not playing")
+                        .font(.title.bold())
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                    Group {
+                        if let current = player.current { LikeButton(model: model, music: current, size: 18) }
                     }
-                NowPlayingSubtitle(font: .title3)
+                    .frame(width: Self.heartSlot)
+                }
+                NowPlayingSubtitle(model: model, font: .title3)
                 if let album = player.current?.album, !album.isEmpty {
                     Text(album).font(.callout).foregroundStyle(.tertiary).lineLimit(1)
                 }

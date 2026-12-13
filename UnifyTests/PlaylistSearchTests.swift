@@ -37,7 +37,7 @@ final class PlaylistSearchTests: XCTestCase {
         var ordered = try XCTUnwrap(model.cachedList(for: item)).ordered(model.order(for: item))
         var places = TrackSearch.places(in: ordered, matching: "one")
         XCTAssertEqual(places.map { ordered[$0].title }, ["Alpha", "Gamma"])
-        model.removeRows([places[1]], of: ordered, from: playlist.id)
+        model.removeRows([places[1]], from: playlist.id)
         XCTAssertEqual(model.local.playlist(playlist.id)?.tracks.map(\.title), ["Alpha", "Beta", "Delta"], "Gamma, not the second song")
 
         // Listed backwards, too.
@@ -45,7 +45,7 @@ final class PlaylistSearchTests: XCTestCase {
         defer { model.setOrder(.original, for: item) }
         ordered = try XCTUnwrap(model.cachedList(for: item)).ordered(model.order(for: item))
         places = TrackSearch.places(in: ordered, matching: "delta")
-        model.removeRows([places[0]], of: ordered, from: playlist.id)
+        model.removeRows([places[0]], from: playlist.id)
         XCTAssertEqual(model.local.playlist(playlist.id)?.tracks.map(\.title), ["Alpha", "Beta"])
     }
 }

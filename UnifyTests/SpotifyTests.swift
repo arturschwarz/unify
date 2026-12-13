@@ -176,6 +176,99 @@ final class SpotifyTests: XCTestCase {
         XCTAssertEqual(music.imageURL?.absoluteString, "https://i.scdn.co/image/" + cover.hex)
     }
 
+    private func gid(_ last: UInt8) -> Data {
+        var gid = Data(repeating: 0, count: 16)
+        gid[15] = last
+        return gid
+    }
+
+    func testTrackCreditsLinkEachArtist() throws {
+        let track = try Proto(proto { track in
+            track.bytes(1, gid(7))
+            track.message(4) { $0.bytes(1, self.gid(1)); $0.string(2, "Tyler, The Creator") }
+            track.message(4) { $0.string(2, "Without an ID") }
+            track.message(4) { $0.bytes(1, self.gid(2)); $0.string(2, "Kali Uchis") }
+        })
+        let credits = SpotifyDecoding.trackArtists(track)
+        XCTAssertEqual(credits.map(\.name), ["Tyler, The Creator", "Kali Uchis"])
+        XCTAssertEqual(credits.map(\.uri), ["spotify:artist:0000000000000000000001", "spotify:artist:0000000000000000000002"])
+    }
+
+    func testArtistSectionsTakeTheRegionsTopTracksAndTheReleaseGroups() throws {
+        let artist = try Proto(proto { artist in
+            artist.bytes(1, gid(1))
+            artist.string(2, "Artist")
+            artist.message(4) { top in top.string(1, "US"); top.message(2) { $0.bytes(1, self.gid(10)) } }
+            artist.message(4) { top in top.string(1, "DE"); top.message(2) { $0.bytes(1, self.gid(11)) }; top.message(2) { $0.bytes(1, self.gid(12)) } }
+            artist.message(5) { group in group.message(1) { $0.bytes(1, self.gid(20)) }; group.message(1) { $0.bytes(1, self.gid(21)) } }
+            artist.message(5) { group in group.message(1) { $0.bytes(1, self.gid(22)) } }
+            artist.message(6) { group in group.message(1) { $0.bytes(1, self.gid(30)) } }
+        })
+        let german = SpotifyDecoding.artistSections(artist, region: "de")
+        XCTAssertEqual(german.topTracks, ["spotify:track:000000000000000000000b", "spotify:track:000000000000000000000c"])
+        XCTAssertEqual(german.albums, ["spotify:album:000000000000000000000k", "spotify:album:000000000000000000000l",
+                                       "spotify:album:000000000000000000000m"])
+        XCTAssertEqual(german.singles, ["spotify:album:000000000000000000000u"])
+        XCTAssertEqual(SpotifyDecoding.artistSections(artist, region: "FR").topTracks, ["spotify:track:000000000000000000000a"],
+                       "another region: the first list")
+        XCTAssertEqual(SpotifyDecoding.artistSections(artist, region: nil).topTracks, ["spotify:track:000000000000000000000a"])
+    }
+
+    func testArtistPageExtensionsListTracksAndReleases() throws {
+        let track = "spotify:track:0000000000000000000007"
+        let album = "spotify:album:0000000000000000000009"
+        let top = try Proto(proto { section in
+            section.message(1) { list in
+                list.message(1) { $0.string(1, track) }
+                list.message(1) { $0.string(1, "spotify:episode:0000000000000000000008") }
+                list.message(1) { $0.string(1, "not a uri") }
+            }
+        })
+        XCTAssertEqual(SpotifyDecoding.topPlayables(top), [track], "tracks only")
+        let releases = try Proto(proto { section in
+            section.message(1) { $0.string(1, album) }
+            section.message(1) { $0.string(1, track) }
+        })
+        XCTAssertEqual(SpotifyDecoding.popularReleases(releases), [album], "albums only")
+    }
+
+    func testAlbumTracksFollowItsDiscs() throws {
+        let album = try Proto(proto { album in
+            album.bytes(1, gid(9))
+            album.message(11) { disc in disc.int(1, 1); disc.message(3) { $0.bytes(1, self.gid(1)) }; disc.message(3) { $0.bytes(1, self.gid(2)) } }
+            album.message(11) { disc in disc.int(1, 2); disc.message(3) { $0.bytes(1, self.gid(3)) } }
+        })
+        XCTAssertEqual(SpotifyDecoding.albumTrackURIs(album).map { String($0.suffix(1)) }, ["1", "2", "3"])
+    }
+
+    func testMonthlyListenersAndReleaseYears() {
+        XCTAssertEqual(SpotifyDecoding.monthlyListeners(["monthlyListeners": 27_382]), 27_382)
+        XCTAssertNil(SpotifyDecoding.monthlyListeners(["monthlyListeners": 0]))
+        XCTAssertNil(SpotifyDecoding.monthlyListeners(["artistGid": "abc"]))
+
+        func album(_ id: String, _ year: String) -> Music {
+            Music(id: "spotify:album:\(id)", title: id, subtitle: "Artist", kind: .album, note: year)
+        }
+        let albums = [album("a", "2019"), album("b", ""), album("c", "2023"), album("d", "2019")]
+        XCTAssertEqual(SpotifyDecoding.newestFirst(albums).map(\.title), ["c", "a", "d", "b"], "a year's keep their order, none last")
+        XCTAssertEqual(SpotifyDecoding.release(albums[0]).subtitle, "2019", "a release shows its year")
+        XCTAssertEqual(SpotifyDecoding.release(albums[1]).subtitle, "Artist", "or who made it without one")
+    }
+
+    func testArtistNamesAreComparedWithoutCaseOrAccents() {
+        XCTAssertEqual(SpotifyDecoding.nameKey(" Beyoncé "), SpotifyDecoding.nameKey("BEYONCE"))
+        XCTAssertNotEqual(SpotifyDecoding.nameKey("Adele"), SpotifyDecoding.nameKey("Adeles"))
+    }
+
+    func testEachSpotifyCreditIsALinkOtherServicesKeepTheirCreditWhole() {
+        let spotify = Music(id: "spotify:track:1", title: "Song", subtitle: "sadance, N!GHT", kind: .track)
+        XCTAssertEqual(spotify.artistNames, ["sadance", "N!GHT"])
+        let youtube = Music(id: "ytm:track:1", title: "Song", subtitle: "Simon & Garfunkel, Live", kind: .track)
+        XCTAssertEqual(youtube.artistNames, ["Simon & Garfunkel, Live"])
+        XCTAssertEqual(Music(id: "file:track:1", title: "Song", subtitle: " ", kind: .track).artistNames, [], "no artist, no link")
+        XCTAssertEqual(Music(id: "spotify:album:1", title: "Album", subtitle: "A, B", kind: .album).artistNames, [], "tracks only")
+    }
+
     func testMetadataExtensionsSkipRefusedEntities() throws {
         let good = "spotify:track:0000000000000000000007"
         let refused = "spotify:track:0000000000000000000008"

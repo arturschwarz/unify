@@ -38,8 +38,12 @@ playlists, and let Unify take care of finding something to play for every track.
 - **Search everything at once.** One search field covers every service you use and the music on your
   Mac. Or narrow it down to a single source with one click.
 - **Find any song in a playlist.** Filter a long playlist by title, artist or album as you type, and
-  sort it by playlist order, recently added or reverse order. Unify remembers your choice for each
-  list.
+  sort it by playlist order, recently added or reverse order. Or click a column header to sort by
+  title, artist, album, source or length; click again to reverse it, and a third time for the
+  playlist's own order. Unify remembers your choice for each list.
+- **Artist pages.** Click an artist's name on any song to see their most popular songs, albums and
+  singles, their monthly listeners and the songs of theirs you've played. Albums open as lists of
+  their own.
 - **A sidebar your way.** Drag the sections into the order you like.
 
 ### A Home page that knows you

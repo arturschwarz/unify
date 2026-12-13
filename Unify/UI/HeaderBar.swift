@@ -2,47 +2,155 @@ import SwiftUI
 
 /// The height of the header's search field and account button, which sit side by side.
 let headerControlHeight: CGFloat = 34
+/// The width of the header's search field while it is open.
+let headerSearchWidth: CGFloat = 360
 
-/// The header's controls on the right, on every page: the search field, then the account button.
+/// The header's controls on the right, on every page: the search, then the account button.
 struct HeaderControls: View {
+    private static let spacing: CGFloat = 10
+
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Self.spacing) {
             HeaderSearchField()
             UpdateButton()
             AccountButton()
         }
+        // Always as wide as with the search open: the toolbar resizes its item at once while the field
+        // opens with an animation, which made the account button jump aside and back.
+        .frame(minWidth: headerSearchWidth + Self.spacing + headerControlHeight, alignment: .trailing)
     }
 }
 
-/// The search field in the window's header.
+/// In the header, above the top left of the page rather than over the sidebar: back to the page shown
+/// before, also with ⌘[. Shown only while there is one.
+///
+/// The header's first item starts after the window buttons, wherever the sidebar ends, so the button
+/// is moved along by the distance from there to [pageLeft], where the page starts in the window.
+struct BackButton: View {
+    @Environment(AppModel.self) private var model
+    let pageLeft: CGFloat?
+    /// Where this header item starts in the window.
+    @State private var itemLeft: CGFloat?
+
+    private static let inset: CGFloat = 14
+
+    var body: some View {
+        HStack(spacing: 0) {
+            WindowPositionReader { itemLeft = $0 }
+                .frame(width: 0, height: 0)
+            // Not shown before both places are known: it would stand by the window buttons first.
+            if model.canGoBack, let pageLeft, let itemLeft {
+                Button(action: model.goBack) {
+                    Image(systemName: "chevron.left")
+                }
+                .buttonStyle(CircleIconButtonStyle(size: headerControlHeight))
+                .keyboardShortcut("[", modifiers: .command)
+                .help("Back (⌘[)")
+                .accessibilityLabel("Back")
+                .padding(.leading, max(0, pageLeft + Self.inset - itemLeft))
+            }
+        }
+    }
+}
+
+/// Reports where it stands in its window, from the left edge. Header items have views of their own, so
+/// SwiftUI's global frame there is not the window's. Measured when it joins a window, on each update,
+/// and when the window changes size or enters or leaves full screen (the window buttons go and come).
+private struct WindowPositionReader: NSViewRepresentable {
+    let report: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {
+        view.report = report
+        view.measureSoon()
+    }
+    static func dismantleNSView(_ view: Probe, coordinator: ()) { view.stop() }
+
+    final class Probe: NSView {
+        var report: ((CGFloat) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+        private var last: CGFloat?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard let window else { return }
+            for name in [NSWindow.didResizeNotification, NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.measureSoon() }
+                })
+            }
+            measureSoon()
+        }
+
+        func stop() {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+        }
+
+        /// After the current layout pass, when the header has placed its items.
+        func measureSoon() {
+            DispatchQueue.main.async { [weak self] in self?.measure() }
+        }
+
+        private func measure() {
+            guard window != nil else { return }
+            let x = convert(NSPoint.zero, to: nil).x.rounded()
+            guard x != last else { return }
+            last = x
+            report?(x)
+        }
+    }
+}
+
+/// The search in the window's header, as a list's own: a magnifier button that opens the field. The
+/// field stays open while it holds text (also text put there from elsewhere, such as an artist's name);
+/// its clear button and Escape close it, and so does clicking away while it is empty.
 struct HeaderSearchField: View {
     @Environment(AppModel.self) private var model
+    @FocusState private var focused: Bool
+    @State private var open = false
 
     var body: some View {
         @Bindable var model = model
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search songs and artists", text: $model.searchQuery)
-                .textFieldStyle(.plain)
-                .onSubmit {
-                    model.open(.search)
-                    model.searchSubmissions += 1
+        Group {
+            if open || !model.searchQuery.isEmpty {
+                SearchField(prompt: "Search songs and artists", text: $model.searchQuery, focus: $focused,
+                            width: headerSearchWidth, height: headerControlHeight,
+                            clearLabel: "Close Search", clearsWhenEmpty: true, onClear: close,
+                            onSubmit: {
+                                model.open(.search)
+                                model.searchSubmissions += 1
+                            },
+                            onExit: close)
+                    .onChange(of: focused) { _, focused in
+                        if !focused, model.searchQuery.trimmed.isEmpty { close() }
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .trailing)))
+            } else {
+                Button(action: openField) {
+                    Image(systemName: "magnifyingglass")
                 }
-                .onExitCommand { model.searchQuery = "" }
-            if !model.searchQuery.isEmpty {
-                Button { model.searchQuery = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Clear")
+                .buttonStyle(CircleIconButtonStyle(size: headerControlHeight))
+                .help("Search Songs and Artists")
+                .accessibilityLabel("Search Songs and Artists")
+                .transition(.opacity)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(width: 360, height: headerControlHeight)
-        .background(Theme.card, in: Capsule())
         .onChange(of: model.searchQuery) { _, query in
             if !query.trimmed.isEmpty { model.open(.search) }
         }
+    }
+
+    private func openField() {
+        withAnimation(.easeOut(duration: 0.18)) { open = true }
+        focused = true
+    }
+
+    private func close() {
+        model.searchQuery = ""
+        focused = false
+        withAnimation(.easeOut(duration: 0.18)) { open = false }
     }
 }
 

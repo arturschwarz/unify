@@ -12,6 +12,8 @@ struct ContentView: View {
     @State private var savingWidth: Task<Void, Never>?
     /// Whether the saved width was given back to the split view, so the width it starts with is not saved.
     @State private var restoredWidth = false
+    /// Where the page starts in the window: the header's back button lines up with it.
+    @State private var pageLeft: CGFloat?
 
     static let sidebarWidths = (min: 220.0, ideal: 260.0, max: 340.0)
 
@@ -41,6 +43,8 @@ struct ContentView: View {
                 DetailView(item: model.selection ?? .home)
                     .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)
+                    // The main view fills the window from its top left, so this is the page's place in it.
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX.rounded() } action: { pageLeft = $0 }
             }
             PlayerBar { model.setNowPlaying(true) }
         }
@@ -79,17 +83,20 @@ struct ContentView: View {
             if #available(macOS 26, *) {
                 // From macOS 26 toolbar items sit on a shared glass background; these draw their own, and
                 // the empty one would show as a line.
+                ToolbarItem(placement: .navigation) { BackButton(pageLeft: pageLeft) }
+                    .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
                     .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .primaryAction) { HeaderControls() }
                     .sharedBackgroundVisibility(.hidden)
             } else {
+                ToolbarItem(placement: .navigation) { BackButton(pageLeft: pageLeft) }
                 ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
                 ToolbarItem(placement: .primaryAction) { HeaderControls() }
             }
         }
-        .toolbarBackground(Theme.background, for: .windowToolbar)
-        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+        // The header has no ground of its own: the sidebar's and the page's reach up to the top of the window.
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .fileImporter(isPresented: $model.importingPlaylist, allowedContentTypes: [.commaSeparatedText, .plainText],
                       allowsMultipleSelection: true) { result in
             switch result {
@@ -694,7 +701,7 @@ struct DetailView: View {
             collection(title: model.local.playlist(playlist.id)?.name ?? playlist.title,
                        subtitle: [playlist.source.label, owner(of: playlist)].filter { !$0.isEmpty }.joined(separator: " · "),
                        cover: model.cover(for: playlist))
-        case .artist(let name): collection(title: name, subtitle: "Songs you’ve played by", cover: [])
+        case .artist(let artist): ArtistView(artist: artist).id(item)
         }
     }
 
@@ -735,6 +742,14 @@ struct CollectionView: View {
     @State private var searching = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
+    /// The order of a page that keeps none (an artist's songs), for as long as it is open.
+    @State private var pageOrder = TrackOrder.original
+
+    /// The order the songs are listed and played in, kept for the list where it can be.
+    private var order: Binding<TrackOrder> {
+        guard model.cacheKey(item) != nil else { return $pageOrder }
+        return Binding(get: { model.order(for: item) }, set: { model.setOrder($0, for: item) })
+    }
 
     private var local: Music? {
         if case .playlist(let playlist) = item, playlist.source == .local { return playlist }
@@ -742,7 +757,7 @@ struct CollectionView: View {
     }
 
     private var artist: String? {
-        if case .artist(let name) = item { return name }
+        if case .artist(let artist) = item { return artist.name }
         return nil
     }
 
@@ -755,23 +770,21 @@ struct CollectionView: View {
     /// A folder added from this Mac (not Added Files): its songs are what is in it on disk.
     private var diskFolder: String? { folder.flatMap { $0 == LocalFileIDs.addedFiles ? nil : $0 } }
 
-    /// Lists that take audio files chosen or dropped: Added Files and the local playlists. Folders
-    /// among them are added as folders of their own.
+    /// Lists that take audio files dropped on them: Added Files and the local playlists. Folders among
+    /// them are added as folders of their own.
     private var takesFiles: Bool { folder == LocalFileIDs.addedFiles || local != nil }
 
-    /// Chooses audio files or folders to add here.
+    /// Chooses audio files or folders for Local Audio Files, on the Added Files page. A local playlist
+    /// takes files only dropped on it.
     private func chooseFiles() {
-        let target = local?.id
-        LocalFilePanel.choose(message: local == nil
-            ? "Choose folders to add to Local Audio Files, or songs for Added Files."
-            : "Choose songs or folders to add to “\(title)”. They are added to Local Audio Files too.") { urls in
-            model.addLocalFiles(urls, to: target)
+        LocalFilePanel.choose(message: "Choose folders to add to Local Audio Files, or songs for Added Files.") { urls in
+            model.addLocalFiles(urls)
         }
     }
 
     var body: some View {
         let list = model.cachedList(for: item) ?? loaded
-        let ordered = list.ordered(model.order(for: item))
+        let ordered = list.ordered(order.wrappedValue)
         // The songs shown: all of them, or those the search finds, with their places in the whole list.
         let places = TrackSearch.places(in: ordered, matching: query)
         let tracks = places.map { ordered[$0] }
@@ -844,7 +857,7 @@ struct CollectionView: View {
                 ContentUnavailableView.search(text: query.trimmed)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                TrackTable(tracks: tracks, context: context, places: filtering ? places : nil, listed: ordered)
+                TrackTable(tracks: tracks, context: context, places: filtering ? places : nil, order: order)
             }
         }
         // ⌘F searches the list.
@@ -879,29 +892,13 @@ struct CollectionView: View {
     @ViewBuilder
     private var searchControl: some View {
         if searching {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search in \(title)", text: $query)
-                    .textFieldStyle(.plain)
-                    .focused($searchFocused)
-                    .onExitCommand(perform: closeSearch)
-                    .onChange(of: searchFocused) { _, focused in
-                        if !focused, query.trimmed.isEmpty { closeSearch() }
-                    }
-                // Closes the search, and shows the whole list again.
-                Button(action: closeSearch) {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            // Its clear button closes the search, and shows the whole list again.
+            SearchField(prompt: "Search in \(title)", text: $query, focus: $searchFocused, width: 240, height: 30,
+                        clearLabel: "Close Search", clearsWhenEmpty: true, onClear: closeSearch, onExit: closeSearch)
+                .onChange(of: searchFocused) { _, focused in
+                    if !focused, query.trimmed.isEmpty { closeSearch() }
                 }
-                .buttonStyle(.plain)
-                .help("Close Search")
-                .accessibilityLabel("Close Search")
-            }
-            .font(.callout)
-            .padding(.horizontal, 10)
-            .frame(width: 240, height: 30)
-            .background(Capsule().fill(Theme.card))
-            .overlay(Capsule().strokeBorder(searchFocused ? Theme.ink.opacity(0.7) : .clear, lineWidth: 1))
-            .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .trailing)))
+                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .trailing)))
         } else {
             Button(action: openSearch) {
                 Image(systemName: "magnifyingglass")
@@ -986,12 +983,12 @@ struct CollectionView: View {
             .help("Find More by \(artist)")
             .accessibilityLabel("Find More")
         } else {
-            if takesFiles {
+            if folder == LocalFileIDs.addedFiles {
                 Button(action: chooseFiles) {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(CircleIconButtonStyle())
-                .help(local == nil ? "Add Folders or Files…" : "Add Files…")
+                .help("Add Folders or Files…")
                 .accessibilityLabel("Add Files")
             }
             if let diskFolder {
@@ -1004,13 +1001,34 @@ struct CollectionView: View {
                 .help("Show in Finder")
                 .accessibilityLabel("Show in Finder")
             }
-            let order = model.order(for: item)
+            let order = self.order
+            let current = order.wrappedValue
+            // The list's own orders, then a column and its direction, as the table's headers set them.
             Menu {
-                Picker("Sort", selection: Binding(get: { order }, set: { model.setOrder($0, for: item) })) {
-                    ForEach(TrackOrder.allCases) { Text($0.label).tag($0) }
+                Picker("Order", selection: Binding<TrackOrder?>(get: { current.column == nil ? current : nil },
+                                                               set: { if let new = $0 { order.wrappedValue = new } })) {
+                    ForEach(TrackOrder.listOrders, id: \.self) { Text($0.label).tag(Optional($0)) }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+                Section("Sort by Column") {
+                    Picker("Column", selection: Binding<TrackColumn?>(get: { current.column }, set: {
+                        if let column = $0 { order.wrappedValue = .column(column, ascending: current.ascending) }
+                    })) {
+                        ForEach(TrackColumn.allCases) { Text($0.label).tag(Optional($0)) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    Picker("Direction", selection: Binding<Bool?>(get: { current.column == nil ? nil : current.ascending }, set: {
+                        if let ascending = $0, let column = current.column { order.wrappedValue = .column(column, ascending: ascending) }
+                    })) {
+                        Text("Ascending").tag(Optional(true))
+                        Text("Descending").tag(Optional(false))
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    .disabled(current.column == nil)
+                }
             } label: {
                 Image(systemName: "arrow.up.arrow.down")
             }
@@ -1018,9 +1036,9 @@ struct CollectionView: View {
             .menuIndicator(.hidden)
             .buttonStyle(CircleIconButtonStyle())
             .fixedSize()
-            .help("Sort: \(order.label)")
+            .help("Sort: \(current.label)")
             .accessibilityLabel("Sort")
-            .accessibilityValue(order.label)
+            .accessibilityValue(current.label)
             if model.canDownload(item) {
                 DownloadButton(item: item, title: title)
             }

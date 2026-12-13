@@ -11,6 +11,17 @@ struct SpotifyProfile: Codable, Equatable {
     var imageURL: URL?
 }
 
+/// What an artist's page shows, from Spotify: the artist, their monthly listeners, their most played
+/// songs and their releases.
+struct SpotifyArtistPage: Equatable {
+    var artist: Music
+    var monthlyListeners: Int?
+    var popular: [Music] = []
+    var popularReleases: [Music] = []
+    var albums: [Music] = []
+    var singles: [Music] = []
+}
+
 actor SpotifyCatalog {
     static let shared = SpotifyCatalog()
 
@@ -199,6 +210,81 @@ actor SpotifyCatalog {
         return try SpotifyDecoding.search(data)
     }
 
+    // MARK: Artists and albums
+
+    /// The Spotify artist [name] stands for: the one credited under that name on [track] (a Spotify
+    /// track, whose credits link each artist), or else the artist Spotify's search finds by that name,
+    /// or by the first name of a credit such as "A, B". Nil when Spotify has no artist by the name.
+    func artistURI(named name: String, onTrack track: String?) async throws -> String? {
+        let wanted = SpotifyDecoding.nameKey(name)
+        if let track = track.flatMap(SpotifyIDs.canonical), track.hasPrefix("spotify:track:"),
+           let payload = try await Self.extensions([(track, 10)])[track], let entity = try? Proto(payload),
+           let credit = SpotifyDecoding.trackArtists(entity).first(where: { SpotifyDecoding.nameKey($0.name) == wanted }) {
+            return credit.uri
+        }
+        var names = [name]
+        if let first = ListeningHistory.firstCredit(name), SpotifyDecoding.nameKey(first) != wanted { names.append(first) }
+        for candidate in names {
+            let key = SpotifyDecoding.nameKey(candidate)
+            if let hit = try await search(candidate).first(where: { $0.kind == .artist && SpotifyDecoding.nameKey($0.title) == key }) {
+                return hit.id
+            }
+        }
+        return nil
+    }
+
+    /// An artist's page: their name and picture, their most played songs and their releases. The popular
+    /// songs, popular releases and monthly listeners are extras the official page reads too; without
+    /// them the page still has the artist's own top tracks and albums.
+    func artistPage(_ uri: String) async throws -> SpotifyArtistPage {
+        guard let artistURI = SpotifyIDs.canonical(uri), artistURI.hasPrefix("spotify:artist:") else {
+            throw SpotifyFailure(message: "Invalid Spotify artist.")
+        }
+        async let metadata = Self.extensions([(artistURI, 8)])
+        async let topPlayables = try? Self.extensions([(artistURI, 169)])
+        async let releases = try? Self.extensions([(artistURI, 152)])
+        async let listeners = try? Self.monthlyListeners(artistURI)
+        guard let payload = try await metadata[artistURI], let entity = try? Proto(payload),
+              let artist = SpotifyDecoding.artist(entity) else {
+            throw SpotifyFailure(message: "Spotify has no page for this artist.")
+        }
+        let sections = SpotifyDecoding.artistSections(entity, region: Locale.current.region?.identifier)
+        var popular = (await topPlayables)?[artistURI].flatMap { try? Proto($0) }.map(SpotifyDecoding.topPlayables) ?? []
+        if popular.isEmpty { popular = sections.topTracks }
+        let popularReleases = (await releases)?[artistURI].flatMap { try? Proto($0) }.map(SpotifyDecoding.popularReleases) ?? []
+
+        let wanted = (popular: Array(popular.prefix(10)), releases: Array(popularReleases.prefix(12)),
+                      albums: Array(sections.albums.prefix(50)), singles: Array(sections.singles.prefix(50)))
+        let known = try await hydrate(wanted.popular + wanted.releases + wanted.albums + wanted.singles)
+        let byURI = Dictionary(known.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func pick(_ uris: [String]) -> [Music] { uris.compactMap { byURI[$0] } }
+        return SpotifyArtistPage(artist: artist, monthlyListeners: await listeners ?? nil, popular: pick(wanted.popular),
+                                 popularReleases: pick(wanted.releases).map(SpotifyDecoding.release),
+                                 albums: SpotifyDecoding.newestFirst(pick(wanted.albums)).map(SpotifyDecoding.release),
+                                 singles: SpotifyDecoding.newestFirst(pick(wanted.singles)).map(SpotifyDecoding.release))
+    }
+
+    /// The songs of an album, disc by disc.
+    func albumTracks(_ uri: String) async throws -> TrackList {
+        guard let album = SpotifyIDs.canonical(uri), album.hasPrefix("spotify:album:") else {
+            throw SpotifyFailure(message: "Invalid Spotify album.")
+        }
+        guard let payload = try await Self.extensions([(album, 9)])[album], let entity = try? Proto(payload) else {
+            throw SpotifyFailure(message: "Spotify has no songs for this album.")
+        }
+        return TrackList(tracks: try await hydrate(SpotifyDecoding.albumTrackURIs(entity)))
+    }
+
+    /// The monthly listeners the artist's About shows (protocol/04: Extended Metadata's own count is not
+    /// always the same).
+    private static func monthlyListeners(_ uri: String) async throws -> Int? {
+        let id = uri.split(separator: ":").last.map(String.init) ?? ""
+        let data = try await SpotifyHTTP.authenticated("creatorabout/v0/artist/\(id)/about", query: [
+            ("fields", "artist,listenerCount,monthlyListenerRank,isVerified"),
+        ], operation: "Spotify artist", contentType: "application/json")
+        return SpotifyDecoding.monthlyListeners(try parseJSONObject(data))
+    }
+
     // MARK: Extended Metadata
 
     /// Tracks, albums and artists for [uris], in their order (duplicates kept); unknown ones are left out.
@@ -227,19 +313,8 @@ actor SpotifyCatalog {
     }
 
     private static func fetchMetadata(_ uris: [String]) async throws -> [String: Music] {
-        let body = proto { request in
-            for uri in uris {
-                guard let kind = SpotifyIDs.metadataKind(uri) else { continue }
-                request.message(2) { entity in
-                    entity.string(1, uri)
-                    entity.message(2) { $0.int(1, kind) }
-                }
-            }
-        }
-        let data = try await SpotifyHTTP.authenticated("extended-metadata/v0/extended-metadata",
-                                                      operation: "Spotify metadata", body: body)
         var result = [String: Music]()
-        for (uri, payload) in try SpotifyDecoding.metadataExtensions(data) {
+        for (uri, payload) in try await extensions(uris.compactMap { uri in SpotifyIDs.metadataKind(uri).map { (uri, $0) } }) {
             guard let entity = try? Proto(payload) else { continue }
             let music: Music? = switch SpotifyIDs.metadataKind(uri) {
             case 8: SpotifyDecoding.artist(entity)
@@ -250,6 +325,22 @@ actor SpotifyCatalog {
             if let music { result[uri] = music }
         }
         return result
+    }
+
+    /// The payload of each requested extension kind, by entity URI. One kind per URI in a request:
+    /// the answer is keyed by URI alone.
+    private static func extensions(_ requests: [(uri: String, kind: Int)]) async throws -> [String: Data] {
+        let body = proto { request in
+            for (uri, kind) in requests {
+                request.message(2) { entity in
+                    entity.string(1, uri)
+                    entity.message(2) { $0.int(1, kind) }
+                }
+            }
+        }
+        let data = try await SpotifyHTTP.authenticated("extended-metadata/v0/extended-metadata",
+                                                      operation: "Spotify metadata", body: body)
+        return try SpotifyDecoding.metadataExtensions(data)
     }
 }
 
@@ -420,6 +511,74 @@ enum SpotifyDecoding {
         guard let uri = SpotifyIDs.uri(kind: "artist", gid: artist.bytes(1)), let title = artist.text(2), !title.isEmpty else { return nil }
         let images = artist.messages(17).flatMap { $0.messages(1) } + artist.messages(11)
         return Music(id: uri, title: title, subtitle: "Artist", kind: .artist, imageURL: largestImage(images))
+    }
+
+    /// The artists a `metadata.Track` credits (4 `artist[]`: 1 gid, 2 name), with their URIs.
+    static func trackArtists(_ track: Proto) -> [(uri: String, name: String)] {
+        track.messages(4).compactMap { artist in
+            guard let uri = SpotifyIDs.uri(kind: "artist", gid: artist.bytes(1)), let name = artist.text(2), !name.isEmpty else { return nil }
+            return (uri, name)
+        }
+    }
+
+    /// What `metadata.Artist` lists for the page: 4 `top_track[]` by country (1 country, 2 `track[]`),
+    /// 5 albums and 6 singles (each group 1 = `album[]`). Tracks and albums carry only their gid here.
+    struct ArtistSections: Equatable {
+        var topTracks: [String] = []
+        var albums: [String] = []
+        var singles: [String] = []
+    }
+
+    /// [region]'s top tracks where Spotify lists them, otherwise the first list it gives.
+    static func artistSections(_ artist: Proto, region: String?) -> ArtistSections {
+        func uris(_ items: [Proto], kind: String) -> [String] { items.compactMap { SpotifyIDs.uri(kind: kind, gid: $0.bytes(1)) } }
+        let countries = artist.messages(4)
+        let top = countries.first { $0.text(1) != nil && $0.text(1)?.uppercased() == region?.uppercased() }
+            ?? countries.first { !$0.messages(2).isEmpty }
+        return ArtistSections(topTracks: uris(top?.messages(2) ?? [], kind: "track"),
+                              albums: uris(artist.messages(5).flatMap { $0.messages(1) }, kind: "album"),
+                              singles: uris(artist.messages(6).flatMap { $0.messages(1) }, kind: "album"))
+    }
+
+    /// `TopPlayables` (extension 169): 1 → 1 `track[]`, each 1 = a track URI.
+    static func topPlayables(_ payload: Proto) -> [String] {
+        (payload.message(1)?.messages(1) ?? []).compactMap { $0.text(1).flatMap(SpotifyIDs.canonical) }
+            .filter { $0.hasPrefix("spotify:track:") }
+    }
+
+    /// `PopularReleases` (extension 152): 1 `release[]`, each 1 = an album URI.
+    static func popularReleases(_ payload: Proto) -> [String] {
+        payload.messages(1).compactMap { $0.text(1).flatMap(SpotifyIDs.canonical) }.filter { $0.hasPrefix("spotify:album:") }
+    }
+
+    /// The tracks of a `metadata.Album`: 11 `disc[]`, each 3 `track[]` with 1 = gid.
+    static func albumTrackURIs(_ album: Proto) -> [String] {
+        album.messages(11).flatMap { $0.messages(3) }.compactMap { SpotifyIDs.uri(kind: "track", gid: $0.bytes(1)) }
+    }
+
+    /// The `monthlyListeners` of `creatorabout`; nil without one.
+    static func monthlyListeners(_ about: JSONObject) -> Int? {
+        about.int("monthlyListeners").flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    /// Releases on an artist's page say when they came out rather than who made them.
+    static func release(_ album: Music) -> Music {
+        var release = album
+        if !album.note.isEmpty { release.subtitle = album.note }
+        return release
+    }
+
+    /// Albums by year, newest first; those of one year, and those without one (last), keep their order.
+    static func newestFirst(_ albums: [Music]) -> [Music] {
+        albums.enumerated().sorted { a, b in
+            let x = Int(a.element.note) ?? 0, y = Int(b.element.note) ?? 0
+            return x == y ? a.offset < b.offset : x > y
+        }.map(\.element)
+    }
+
+    /// Names as compared when looking for an artist: without case, accents or spaces around.
+    static func nameKey(_ name: String) -> String {
+        name.trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
     private static func largestImage(_ images: [Proto]) -> URL? {

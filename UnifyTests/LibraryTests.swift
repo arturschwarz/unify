@@ -86,16 +86,52 @@ final class LibraryTests: XCTestCase {
         let id = model.local.add(name: "Essentials", tracks: ["a", "b", "a", "c"].map { track($0) }).id
         let page = SidebarItem.playlist(model.local.playlist(id)!.music)
         // The second "a" only: the first copy stays.
-        model.removeRows([2], of: model.local.playlist(id)!.tracks, from: id)
+        model.removeRows([2], from: id)
         XCTAssertEqual(model.local.playlist(id)?.tracks.map(\.id), ["a", "b", "c"])
 
         model.setOrder(.recentlyAdded, for: page)
         defer { model.setOrder(.original, for: page) }
         let shown = TrackList(tracks: model.local.playlist(id)!.tracks).ordered(.recentlyAdded)
         XCTAssertEqual(shown.map(\.id), ["c", "b", "a"])
-        model.removeRows([0], of: shown, from: id)
+        model.removeRows([0], from: id)
         XCTAssertEqual(model.local.playlist(id)?.tracks.map(\.id), ["a", "b"], "the row seen is the one removed")
         XCTAssertEqual(page, .playlist(model.local.playlist(id)!.music), "still the same page with another song count")
+    }
+
+    func testBackReturnsToEachPageLeftAndPassesOverPagesGone() {
+        let model = model()
+        let mix = model.local.add(name: "Mix", tracks: [track("a")])
+        let gone = model.local.add(name: "Gone", tracks: [track("b")])
+        XCTAssertFalse(model.canGoBack, "nothing before the first page")
+
+        model.open(.playlist(mix.music))
+        model.open(.playlist(gone.music))
+        model.selection = .search // as the sidebar sets it
+        model.openArtist("Adele", of: track("c"))
+        model.open(.artist(ArtistRef(name: "adele")))
+        XCTAssertTrue(model.canGoBack)
+
+        model.goBack()
+        XCTAssertEqual(model.selection, .search, "the same page opened again is not a step")
+        model.removeLocalPlaylist(gone.id)
+        model.goBack()
+        XCTAssertEqual(model.selection, .playlist(mix.music), "a playlist removed meanwhile is passed over")
+        model.goBack()
+        XCTAssertEqual(model.selection, .home)
+        XCTAssertFalse(model.canGoBack)
+        model.goBack()
+        XCTAssertEqual(model.selection, .home, "nothing further back")
+    }
+
+    func testRemovingRowsOfAListSortedByAColumnTakesOutTheSongSeen() {
+        let model = model()
+        let id = model.local.add(name: "Mix", tracks: [track("b", artist: "Zed"), track("c", artist: "Ann"), track("a", artist: "Max")]).id
+        let page = SidebarItem.playlist(model.local.playlist(id)!.music)
+        model.setOrder(.column(.artist, ascending: true), for: page)
+        defer { model.setOrder(.original, for: page) }
+        XCTAssertEqual(model.cachedList(for: page)?.ordered(model.order(for: page)).map(\.id), ["c", "a", "b"])
+        model.removeRows([1], from: id)
+        XCTAssertEqual(model.local.playlist(id)?.tracks.map(\.id), ["b", "c"], "Max, the second row shown")
     }
 
     func testANewPlaylistStartsEmptyAndOpens() {
@@ -153,6 +189,31 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(list.ordered(.original).map(\.id), ["a", "b", "c", "d", "e"])
         XCTAssertEqual(list.ordered(.recentlyAdded).map(\.id), ["b", "d", "e", "a", "c"], "ties keep their order, undated last")
         XCTAssertEqual(list.ordered(.reversed).map(\.id), ["e", "d", "c", "b", "a"])
+    }
+
+    func testColumnsSortBothWaysWithEqualAndMissingValuesInPlace() {
+        var songs = [track("b", artist: "émile", seconds: 180), track("a", artist: "Zoe", seconds: 0),
+                     track("c", artist: "", seconds: 240), track("d", artist: "émile", seconds: 180)]
+        songs[0].title = "Track 10"; songs[1].title = "track 9"; songs[2].title = "Album"; songs[3].title = "Échelle"
+        songs[0].album = "X"
+        let list = TrackList(tracks: songs)
+        XCTAssertEqual(list.ordered(.column(.title, ascending: true)).map(\.id), ["c", "d", "a", "b"],
+                       "case, accents and numbers as Finder sorts them")
+        XCTAssertEqual(list.ordered(.column(.title, ascending: false)).map(\.id), ["b", "a", "d", "c"])
+        XCTAssertEqual(list.ordered(.column(.artist, ascending: true)).map(\.id), ["b", "d", "a", "c"],
+                       "equal artists keep the list's order, a missing one goes last")
+        XCTAssertEqual(list.ordered(.column(.artist, ascending: false)).map(\.id), ["a", "b", "d", "c"], "last going down too")
+        XCTAssertEqual(list.ordered(.column(.album, ascending: false)).map(\.id), ["b", "a", "c", "d"])
+        XCTAssertEqual(list.ordered(.column(.duration, ascending: true)).map(\.id), ["b", "d", "c", "a"], "an unknown length last")
+        XCTAssertEqual(list.ordered(.column(.duration, ascending: false)).map(\.id), ["c", "b", "d", "a"])
+    }
+
+    func testOrdersAreSavedByName() {
+        let all = TrackOrder.listOrders + TrackColumn.allCases.flatMap { [TrackOrder.column($0, ascending: true), .column($0, ascending: false)] }
+        for order in all { XCTAssertEqual(TrackOrder(rawValue: order.rawValue), order) }
+        XCTAssertEqual(TrackOrder.recentlyAdded.rawValue, "recentlyAdded", "saved before the column sorts")
+        XCTAssertEqual(TrackOrder.column(.duration, ascending: false).rawValue, "duration-descending")
+        XCTAssertNil(TrackOrder(rawValue: "tempo"))
     }
 
     func testRecentlyAddedWithoutDatesFollowsWhereNewSongsGo() {
@@ -298,7 +359,11 @@ final class LibraryTests: XCTestCase {
         let liked = Music(id: "spotify:liked", title: "Liked Songs", subtitle: "Spotify", kind: .playlist)
         XCTAssertEqual(model.page(for: liked), .spotifyLiked)
         XCTAssertEqual(model.page(for: Music(id: "sc:likes", title: "Likes", subtitle: "", kind: .playlist)), .soundCloudLikes)
-        XCTAssertEqual(model.page(for: Music(id: "history:artist:adele", title: "Adele", subtitle: "", kind: .artist)), .artist("Adele"))
+        XCTAssertEqual(model.page(for: Music(id: "history:artist:adele", title: "Adele", subtitle: "", kind: .artist)), .artist(ArtistRef(name: "Adele")))
+        let spotify = model.page(for: Music(id: "spotify:artist:4dpARuHxo51G3z768sgnrY", title: "Adele", subtitle: "Artist", kind: .artist))
+        XCTAssertEqual(spotify, .artist(ArtistRef(name: "adele")), "one page per artist, however it is reached")
+        guard case .artist(let artist) = spotify else { return XCTFail("not an artist page") }
+        XCTAssertEqual(artist.spotifyID, "spotify:artist:4dpARuHxo51G3z768sgnrY", "a Spotify artist is known by its URI")
         XCTAssertFalse(SidebarItem.home.isCollection)
         XCTAssertTrue(SidebarItem.spotifyLiked.isCollection)
     }
