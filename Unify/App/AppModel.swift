@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import Foundation
 import SwiftUI
 import Observation
@@ -125,6 +127,7 @@ final class AppModel {
 
     func setVideoFullScreen(_ on: Bool) {
         guard on != videoFullScreen else { return }
+        #if os(macOS)
         let window = playerWindow
         if on {
             let already = window?.styleMask.contains(.fullScreen) ?? true
@@ -138,9 +141,11 @@ final class AppModel {
                 if window?.styleMask.contains(.fullScreen) == true { window?.toggleFullScreen(nil) }
             }
         }
+        #endif
         withAnimation(.easeInOut(duration: 0.25)) { videoFullScreen = on }
     }
 
+    #if os(macOS)
     /// The window the player is in.
     private var playerWindow: NSWindow? { NSApp.keyWindow ?? NSApp.mainWindow }
 
@@ -150,11 +155,16 @@ final class AppModel {
         if videoFullScreen { playerWindow?.toolbar?.isVisible = !onboarding }
         if videoFullScreen { withAnimation(.easeInOut(duration: 0.25)) { videoFullScreen = false } }
     }
+    #endif
+
+    /// Counts the pages opened, so the iPhone's navigation follows each one, also a page opened twice.
+    private(set) var openings = 0
 
     /// Shows [item], leaving the large player if it is open.
     func open(_ item: SidebarItem) {
         if nowPlayingShown { setNowPlaying(false) }
         selection = item
+        openings += 1
     }
 
     var canGoBack: Bool { visited.contains(where: isOpenable) }
@@ -299,9 +309,11 @@ final class AppModel {
     func start() async {
         guard !started else { return }
         started = true
-        Updater.shared.start()
         Player.shared.onListened = { [history] track, context in history.record(track, context: context) }
+        #if os(macOS)
+        Updater.shared.start()
         Player.shared.onTrackStarted = { Updater.shared.checkSoon() }
+        #endif
         Player.shared.listedOrder = { [weak self] context in
             guard let self else { return nil }
             let page = page(for: context)
@@ -785,17 +797,24 @@ final class AppModel {
         return made
     }
 
-    /// Adds the playlists of CSV files exported by the Android app, and opens the first.
+    /// A local playlist as a CSV file in the Android app's format: its text and a file name for it.
+    func playlistCSV(_ id: String) -> (name: String, fileName: String, text: String)? {
+        guard let playlist = local.playlist(id) else { return nil }
+        let text = PlaylistCSV.write(name: playlist.name, tracks: playlist.tracks) { LocalFiles.shared.url(for: $0.id) }
+        // A name that is a path elsewhere is not one here.
+        let fileName = playlist.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + ".csv"
+        return (playlist.name, fileName, text)
+    }
+
+    #if os(macOS)
     /// Saves a local playlist as a CSV file, where the user chooses, in the Android app's format.
     func exportPlaylist(_ id: String) {
-        guard let playlist = local.playlist(id) else { return }
-        let text = PlaylistCSV.write(name: playlist.name, tracks: playlist.tracks) { LocalFiles.shared.url(for: $0.id) }
+        guard let (name, fileName, text) = playlistCSV(id) else { return }
         let panel = NSSavePanel()
-        panel.title = "Export “\(playlist.name)”"
+        panel.title = "Export “\(name)”"
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.canCreateDirectories = true
-        // A name that is a path elsewhere is not one here.
-        panel.nameFieldStringValue = playlist.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + ".csv"
+        panel.nameFieldStringValue = fileName
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             do {
@@ -805,6 +824,9 @@ final class AppModel {
             }
         }
     }
+    #endif
+
+    /// Adds the playlists of CSV files exported by the Android app, and opens the first.
 
     func importPlaylists(from files: [URL]) {
         var added = [LocalPlaylist]()
@@ -823,7 +845,7 @@ final class AppModel {
         }
         if let first = added.first { open(.playlist(first.music)) }
         if skipped > 0 {
-            problems.append("\(formatSongCount(skipped)) left out: files on the phone and add-on tracks cannot play on the Mac.")
+            problems.append("\(formatSongCount(skipped)) left out: files on the phone and add-on tracks cannot play on the \(deviceName).")
         }
         if !problems.isEmpty {
             notice = Notice(title: added.isEmpty ? "Import Failed" : "Imported With Exceptions", message: problems.joined(separator: "\n"))
@@ -941,7 +963,7 @@ final class AppModel {
         } else if !skipped.isEmpty {
             let names = skipped.prefix(8).joined(separator: "\n") + (skipped.count > 8 ? "\n…" : "")
             notice = Notice(title: tracks.isEmpty ? "Files Not Added" : "Some Files Not Added",
-                            message: "These files cannot be played on this Mac:\n\(names)")
+                            message: "These files cannot be played on this \(deviceName):\n\(names)")
         }
         return tracks
     }

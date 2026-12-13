@@ -104,6 +104,11 @@ final class LocalFiles {
         guard let index = all.firstIndex(where: { $0.id == trackID }) else { return nil }
         let entry = all[index]
         if FileManager.default.fileExists(atPath: entry.path) { return URL(fileURLWithPath: entry.path) }
+        if let moved = Self.relocated(entry.path), FileManager.default.fileExists(atPath: moved) {
+            all[index].path = moved
+            save()
+            return URL(fileURLWithPath: moved)
+        }
         guard let found = Self.resolve(entry.bookmark) else { return nil }
         all[index].path = found.url.path
         if found.stale { all[index].bookmark = try? found.url.bookmarkData() }
@@ -118,6 +123,12 @@ final class LocalFiles {
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: entry.path, isDirectory: &isDirectory), isDirectory.boolValue {
             return URL(fileURLWithPath: entry.path, isDirectory: true)
+        }
+        if let moved = Self.relocated(entry.path), FileManager.default.fileExists(atPath: moved, isDirectory: &isDirectory),
+           isDirectory.boolValue {
+            folders[index].path = moved
+            save()
+            return URL(fileURLWithPath: moved, isDirectory: true)
         }
         guard let found = Self.resolve(entry.bookmark) else { return nil }
         folders[index].path = found.url.path
@@ -251,6 +262,19 @@ final class LocalFiles {
     nonisolated static func isAudio(_ url: URL) -> Bool {
         let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType ?? UTType(filenameExtension: url.pathExtension)
         return type?.conforms(to: .audio) == true
+    }
+
+    /// On the iPhone the app's own folder moves with each update: a path inside its Documents folder,
+    /// at the same place in the Documents folder it has now. Nil on the Mac, where nothing moves so.
+    nonisolated static func relocated(_ path: String) -> String? {
+        #if os(iOS)
+        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+              let range = path.range(of: "/Documents/") else { return nil }
+        let moved = documents.appendingPathComponent(String(path[range.upperBound...])).path
+        return moved == path ? nil : moved
+        #else
+        return nil
+        #endif
     }
 
     private nonisolated static func resolve(_ bookmark: Data?) -> (url: URL, stale: Bool)? {

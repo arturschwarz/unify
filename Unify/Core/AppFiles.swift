@@ -39,6 +39,13 @@ enum AppFiles {
 }
 
 /// The names of the app's settings in UserDefaults.
+/// What the device is called in what Unify says: "this Mac", "this iPhone".
+#if os(macOS)
+let deviceName = "Mac"
+#else
+let deviceName = "iPhone"
+#endif
+
 enum Preferences {
     /// Whether YouTube Music tracks show their music video by default, loaded as they play.
     static let videoByDefault = "player.videoByDefault"

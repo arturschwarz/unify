@@ -5,16 +5,18 @@
 <h1 align="center">Unify</h1>
 
 <p align="center">
-  <strong>All your music. One Mac app.</strong>
+  <strong>All your music. One app. On your Mac and your iPhone.</strong>
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/arturschwarz/unify/releases/latest">Download Unify for Mac</a></strong> · macOS 15 Sequoia or later
+  <br>
+  <strong><a href="#on-your-iphone">Unify for iPhone</a></strong> · iOS 18 or later, with CarPlay
 </p>
 
 Your playlists live on Spotify. Your favourite remixes are on SoundCloud. That one live version only
-exists on YouTube Music. Unify brings them together in one fast, native player for macOS, so you can
-stop switching apps and just press play.
+exists on YouTube Music. Unify brings them together in one fast, native player for macOS and iOS, so
+you can stop switching apps and just press play.
 
 ![Unify's Home page, with playlists from Spotify, YouTube Music and SoundCloud side by side](docs/screenshots/home.png)
 
@@ -28,6 +30,37 @@ in one sidebar. Search all of them at once, mix songs from different services in
 playlists, and let Unify take care of finding something to play for every track.
 
 ![A playlist in Unify, with songs from three services in one list](docs/screenshots/playlist.png)
+
+## Unify on iPhone
+
+The same library, search, Home page, downloads, equalizer and music videos, in an app made for the
+iPhone. Home, Library and Search sit in tabs, the song playing waits in a mini player above them,
+and a tap on it opens the large player.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/iphone-home.png" alt="Home on iPhone, with playlists from every service"></td>
+    <td><img src="docs/screenshots/iphone-library.png" alt="The Library on iPhone"></td>
+    <td><img src="docs/screenshots/iphone-playlist.png" alt="A playlist on iPhone"></td>
+    <td><img src="docs/screenshots/iphone-search.png" alt="Searching every service at once on iPhone"></td>
+    <td><img src="docs/screenshots/iphone-now-playing.png" alt="The large player on iPhone"></td>
+  </tr>
+  <tr>
+    <td align="center">Home</td>
+    <td align="center">Library</td>
+    <td align="center">Playlist</td>
+    <td align="center">Search</td>
+    <td align="center">Now Playing</td>
+  </tr>
+</table>
+
+- **Keeps playing in your pocket.** Music goes on with the screen locked, with the controls on the
+  Lock Screen and in Control Center.
+- **AirPlay** to speakers and TVs around you, right from the player.
+- **CarPlay.** In the car, Unify shows your Home and Library, plays any playlist or song, and has
+  the familiar Now Playing screen with Up Next, shuffle and repeat.
+- **Your own songs.** Add songs and folders from the Files app. They play without a connection.
+- **Music videos** play in the large player, or full screen with the iPhone turned sideways.
 
 ## Features
 
@@ -105,20 +138,25 @@ playlists, and let Unify take care of finding something to play for every track.
 
 ![Unify's Home page in light mode](docs/screenshots/home-light.png)
 
+Most of these features work on the iPhone too. The menu bar mini player, opening at login, the
+built-in updates, column sorting and keyboard shortcuts are the Mac's.
+
 ## Private by design
 
-Unify runs entirely on your Mac. Your listening history and your own playlists are kept on your
-computer, never uploaded anywhere. Your sign-ins are stored safely in the macOS keychain. See
+Unify runs entirely on your Mac or iPhone. Your listening history and your own playlists are kept
+on your device, never uploaded anywhere. Your sign-ins are stored safely in the keychain. See
 [PRIVACY.md](PRIVACY.md) for the details.
 
 ## Requirements
 
-- **macOS 15 Sequoia or later**
+- **macOS 15 Sequoia or later**, or **iOS 18 or later** on an iPhone
 - An internet connection for streaming (downloaded playlists and your own files play offline)
 - Optional: a Spotify, YouTube Music or SoundCloud account to bring your library along. Search and
   playback also work without one.
 
 ## Installation
+
+### On your Mac
 
 1. **Download** `Unify-<version>.dmg` from the
    [latest release](https://github.com/arturschwarz/unify/releases/latest).
@@ -147,25 +185,46 @@ cp -R build/Build/Products/Release/Unify.app /Applications/
 A copy you build yourself is signed on your own Mac. When you switch between it and a downloaded
 release, Unify may not be allowed to read your saved sign-ins: sign in again in **Account Settings**.
 
+### On your iPhone
+
+Unify for iPhone isn't in the App Store: you put it on your iPhone yourself with Xcode on a Mac,
+which needs an Apple Account. A free one works, but its copy stops opening after seven days until
+you install it again; with a paid developer membership it lasts a year.
+
+1. Run `xcodegen generate` in the `unify` folder and open `Unify.xcodeproj` in Xcode.
+2. Choose the **UnifyiOS** scheme, then select the **UnifyiOS** target, open **Signing &
+   Capabilities** and pick your team.
+3. Connect your iPhone, choose it as the destination and click **Run**. The first time, turn on
+   **Developer Mode** on the iPhone when it asks, and trust your developer certificate in
+   **Settings › General › VPN & Device Management**.
+
+Songs you add from the Files app are copied into Unify's own folder, which you find in Files under
+**On My iPhone › Unify**.
+
+**CarPlay.** Apple only lets an app onto CarPlay screens when the developer account that signs it
+holds Apple's CarPlay audio permission, which Apple grants on request. A copy signed with an
+ordinary account plays on your iPhone as usual but doesn't appear on the car's screen.
+
 ## Credits
 
-Unify is a Mac port of **[Melo](https://github.com/aarush-io/melo)**, the Android music app created
-by **Aarush Sagar** ([@aarush-io](https://github.com/aarush-io)) and the Melo contributors.
+Unify is a Mac and iPhone port of **[Melo](https://github.com/aarush-io/melo)**, the Android music
+app created by **Aarush Sagar** ([@aarush-io](https://github.com/aarush-io)) and the Melo
+contributors.
 
 Melo did the hard work: the idea of one player for all your music services, the design of how it all
 fits together, and the work of figuring out how each service can be reached. Unify carries Melo's
-logic over from Kotlin for Android to Swift for macOS, with an interface of its own and features
-built for the Mac. All credit for the original app goes to Melo's authors. If you have an Android
-phone, go give Melo a try, and a star.
+logic over from Kotlin for Android to Swift for macOS and iOS, with an interface of its own and
+features built for the Mac and the iPhone. All credit for the original app goes to Melo's authors.
+If you have an Android phone, go give Melo a try, and a star.
 
 ## Disclaimer and legal
 
 Unify is an independent, community-built player. It is not affiliated with, endorsed by or
 connected to Spotify, Google, YouTube, SoundCloud or any of their parent companies.
 
-- **No music is hosted.** Unify has no servers holding music. It plays the files on your Mac and
-  streams from YouTube Music and SoundCloud, which your Mac reaches directly, with your own account
-  if you sign in.
+- **No music is hosted.** Unify has no servers holding music. It plays the files on your device and
+  streams from YouTube Music and SoundCloud, which your Mac or iPhone reaches directly, with your own
+  account if you sign in.
 - **Spotify is metadata only.** Unify reads your Spotify library, playlists and recommendations, and
   adds songs to your own playlists when you ask it to. It never streams audio from Spotify; every
   Spotify track plays from its YouTube Music match.

@@ -19,7 +19,9 @@ enum Keychain {
     /// Turns the keychain's prompts off for this process, once, before its first use: a read that
     /// would need one fails at once instead.
     private static let noPrompts: Void = {
+        #if os(macOS)
         _ = SecKeychainSetUserInteractionAllowed(false)
+        #endif
     }()
 
     static func save(_ data: Data, account: String) {

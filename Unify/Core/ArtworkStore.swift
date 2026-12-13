@@ -1,5 +1,5 @@
-import AppKit
 import CryptoKit
+import Foundation
 import ImageIO
 
 /// Cover art, kept by its content rather than by the view that shows it. The bytes of each picture
@@ -24,10 +24,10 @@ final class ArtworkStore {
     private let blobs: URL
     private let addresses: URL
     private let fetch: Fetch
-    private let images = NSCache<NSString, NSImage>()
+    private let images = NSCache<NSString, PlatformImage>()
     /// The content hash each address gave, as far as known in this run.
     private var hashes: [URL: String] = [:]
-    private var loading: [String: Task<NSImage?, Never>] = [:]
+    private var loading: [String: Task<PlatformImage?, Never>] = [:]
 
     init(folder: URL, fetch: @escaping Fetch = { await ArtworkStore.download($0) }) {
         blobs = folder.appendingPathComponent("blobs", isDirectory: true)
@@ -50,23 +50,23 @@ final class ArtworkStore {
     // MARK: Single pictures
 
     /// The picture at [url] if it is decoded already: drawn in a view's first frame without waiting.
-    func cached(_ url: URL) -> NSImage? {
+    func cached(_ url: URL) -> PlatformImage? {
         hashes[url].flatMap { images.object(forKey: $0 as NSString) }
     }
 
     /// The picture at [url]: from memory, else from disk, else downloaded and stored.
-    func image(_ url: URL) async -> NSImage? {
+    func image(_ url: URL) async -> PlatformImage? {
         if let image = cached(url) { return image }
         let key = "url:" + url.absoluteString
         if let running = loading[key] { return await running.value }
-        let task = Task<NSImage?, Never> { await self.load(url) }
+        let task = Task<PlatformImage?, Never> { await self.load(url) }
         loading[key] = task
         let image = await task.value
         loading[key] = nil
         return image
     }
 
-    private func load(_ url: URL) async -> NSImage? {
+    private func load(_ url: URL) async -> PlatformImage? {
         let addresses = addresses, blobs = blobs
         // Known address: the stored content, unless the system cleared it meanwhile.
         if let hash = await Task.detached(operation: { Self.storedHash(for: url, in: addresses) }).value {
@@ -86,14 +86,14 @@ final class ArtworkStore {
             Task.detached(priority: .utility) { Self.store(data, hash: hash, for: url, blobs: blobs, addresses: addresses) }
             return image
         }
-        let image = await Task.detached(operation: { () -> NSImage? in
+        let image = await Task.detached(operation: { () -> PlatformImage? in
             Self.store(data, hash: hash, for: url, blobs: blobs, addresses: addresses)
             return Self.decode(data)
         }).value
         return image.map { remember($0, hash: hash, for: url) }
     }
 
-    private func remember(_ image: NSImage, hash: String, for url: URL) -> NSImage {
+    private func remember(_ image: PlatformImage, hash: String, for url: URL) -> PlatformImage {
         hashes[url] = hash
         images.setObject(image, forKey: hash as NSString, cost: Self.cost(of: image))
         return image
@@ -102,16 +102,16 @@ final class ArtworkStore {
     // MARK: Four-picture covers
 
     /// A four-picture cover composed already, when all its parts are known in this run.
-    func cachedComposite(_ urls: [URL]) -> NSImage? {
+    func cachedComposite(_ urls: [URL]) -> PlatformImage? {
         let parts = urls.compactMap { hashes[$0] }
         guard parts.count == urls.count else { return nil }
         return images.object(forKey: Self.compositeKey(parts) as NSString)
     }
 
     /// The four pictures in a two-by-two grid, each filling its quarter; nil when one cannot be had.
-    func composite(_ urls: [URL]) async -> NSImage? {
+    func composite(_ urls: [URL]) async -> PlatformImage? {
         if let image = cachedComposite(urls) { return image }
-        var parts = [NSImage]()
+        var parts = [PlatformImage]()
         for url in urls {
             guard let part = await image(url) else { return nil }
             parts.append(part)
@@ -120,7 +120,7 @@ final class ArtworkStore {
         guard hashesOfParts.count == urls.count else { return nil }
         let key = Self.compositeKey(hashesOfParts)
         if let image = images.object(forKey: key as NSString) { return image }
-        let sources = parts.compactMap { $0.cgImage(forProposedRect: nil, context: nil, hints: nil) }
+        let sources = parts.compactMap { $0.cgImageValue }
         guard sources.count == urls.count, let image = Self.grid(sources, side: Self.maxPixels) else { return nil }
         images.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
         return image
@@ -178,7 +178,7 @@ final class ArtworkStore {
     // MARK: Decoding
 
     /// [data] decoded at most `maxPixels` on its longer side.
-    nonisolated static func decode(_ data: Data?) -> NSImage? {
+    nonisolated static func decode(_ data: Data?) -> PlatformImage? {
         guard let data, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -187,10 +187,10 @@ final class ArtworkStore {
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        return PlatformImage(cgImage: image)
     }
 
-    nonisolated static func grid(_ parts: [CGImage], side: Int) -> NSImage? {
+    nonisolated static func grid(_ parts: [CGImage], side: Int) -> PlatformImage? {
         guard parts.count == 4,
               let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -209,10 +209,10 @@ final class ArtworkStore {
             context.restoreGState()
         }
         guard let image = context.makeImage() else { return nil }
-        return NSImage(cgImage: image, size: NSSize(width: side, height: side))
+        return PlatformImage(cgImage: image)
     }
 
-    private static func cost(of image: NSImage) -> Int {
+    private static func cost(of image: PlatformImage) -> Int {
         Int(image.size.width * image.size.height * 4)
     }
 }

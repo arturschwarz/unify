@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import Foundation
 
 /// The client constants of the analysed Spotify Android package (9.2.0.26), as the Android app uses them.
@@ -24,10 +26,15 @@ enum SpotifyAndroid {
     /// `NativeAndroidData` of the ClientToken request (protocol/02-client-token.md), filled with
     /// what this Mac can say about itself in those fields.
     static func deviceData() -> Data {
+        #if os(macOS)
         let screen = NSScreen.main
         let scale = screen?.backingScaleFactor ?? 2
         let width = Int((screen?.frame.width ?? 1440) * scale)
         let height = Int((screen?.frame.height ?? 900) * scale)
+        #else
+        // The fields describe a screen of the size the Mac app falls back to.
+        let scale = 2.0, width = 2880, height = 1800
+        #endif
         let density = Int(160 * scale)
         let version = ProcessInfo.processInfo.operatingSystemVersion
         return proto { data in

@@ -140,7 +140,7 @@ final class PoTokenPage {
         let store = configuration.websiteDataStore.httpCookieStore
         let cookies = pageCookies(cookie)
         for cookie in cookies { await store.setCookie(cookie) }
-        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: configuration)
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: configuration)
         webView.customUserAgent = safariAgent
         webView.load(URLRequest(url: URL(string: "https://music.youtube.com/")!))
         let page = PoTokenPage(webView: webView, contentWorld: world)

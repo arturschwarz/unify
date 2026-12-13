@@ -36,7 +36,11 @@ extension MusicSource {
     var symbol: String? {
         switch self {
         case .local: "music.note.list"
+        #if os(macOS)
         case .file: "laptopcomputer"
+        #else
+        case .file: "iphone"
+        #endif
         case .spotify, .youtubeMusic, .soundCloud: nil
         }
     }

@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 /// A playlist cover: one picture, or four album covers in a grid. The grid is one picture composed
@@ -19,9 +18,9 @@ struct CoverArt: View {
 private struct CompositeArtwork: View {
     let urls: [URL]
     let size: CGFloat
-    @State private var loaded: (urls: [URL], image: NSImage)?
+    @State private var loaded: (urls: [URL], image: PlatformImage)?
 
-    private var image: NSImage? {
+    private var image: PlatformImage? {
         if let loaded, loaded.urls == urls { return loaded.image }
         return ArtworkStore.shared.cachedComposite(urls)
     }
@@ -29,7 +28,7 @@ private struct CompositeArtwork: View {
     var body: some View {
         Group {
             if let image {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                Image(platformImage: image).resizable().aspectRatio(contentMode: .fill)
             } else {
                 ArtworkPlaceholder(size: size)
             }
@@ -78,9 +77,9 @@ struct Artwork: View {
 struct ArtworkImage<Placeholder: View>: View {
     let url: URL?
     @ViewBuilder var placeholder: () -> Placeholder
-    @State private var loaded: (url: URL, image: NSImage)?
+    @State private var loaded: (url: URL, image: PlatformImage)?
 
-    private var image: NSImage? {
+    private var image: PlatformImage? {
         guard let url else { return nil }
         if let loaded, loaded.url == url { return loaded.image }
         return ArtworkStore.shared.cached(url)
@@ -89,7 +88,7 @@ struct ArtworkImage<Placeholder: View>: View {
     var body: some View {
         Group {
             if let image {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                Image(platformImage: image).resizable().aspectRatio(contentMode: .fill)
             } else {
                 placeholder()
             }
@@ -103,5 +102,15 @@ struct ArtworkImage<Placeholder: View>: View {
             guard let image = cached == nil ? await ArtworkStore.shared.image(url) : cached else { return }
             loaded = (url, image)
         }
+    }
+}
+
+extension Image {
+    init(platformImage: PlatformImage) {
+        #if os(macOS)
+        self.init(nsImage: platformImage)
+        #else
+        self.init(uiImage: platformImage)
+        #endif
     }
 }

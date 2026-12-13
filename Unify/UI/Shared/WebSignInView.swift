@@ -89,7 +89,9 @@ struct BrowserWindow: View {
             Divider()
             SignInWebView(kind: kind, state: state, onSession: handle)
         }
+        #if os(macOS)
         .frame(minWidth: 480, minHeight: 600)
+        #endif
         .navigationTitle(kind.title)
     }
 
@@ -138,7 +140,13 @@ struct BrowserWindow: View {
     }
 }
 
-struct SignInWebView: NSViewRepresentable {
+#if os(macOS)
+typealias PlatformViewRepresentable = NSViewRepresentable
+#else
+typealias PlatformViewRepresentable = UIViewRepresentable
+#endif
+
+struct SignInWebView: PlatformViewRepresentable {
     let kind: WebSignIn
     let state: BrowserState
     let onSession: (WebSession) -> Void
@@ -148,7 +156,17 @@ struct SignInWebView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(kind: kind, state: state, onSession: onSession) }
 
-    func makeNSView(context: Context) -> WKWebView {
+    #if os(macOS)
+    func makeNSView(context: Context) -> WKWebView { makeView(context: context) }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) { dismantle(view, coordinator: coordinator) }
+    #else
+    func makeUIView(context: Context) -> WKWebView { makeView(context: context) }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { dismantle(view, coordinator: coordinator) }
+    #endif
+
+    private func makeView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         // A clean start: no other account's session is reused, and nothing is kept after the window closes.
         configuration.websiteDataStore = .nonPersistent()
@@ -163,9 +181,7 @@ struct SignInWebView: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {}
-
-    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+    private static func dismantle(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.stop()
         view.stopLoading()
     }

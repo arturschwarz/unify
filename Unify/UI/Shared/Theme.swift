@@ -1,5 +1,9 @@
-import AppKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Unify's colours ("Acid Lime"): #131313 and #F5F5F5 as ground and text (swapped between dark and
 /// light), the lime #E3FF77 as the accent and the deeper lime #A8CC45 for pressed lime controls and
@@ -27,18 +31,27 @@ enum Theme {
     /// Whether selected rows are drawn light. Selections take the system's accent: the theme's lime
     /// only when the accent is set to Multicolor, otherwise the colour chosen there, such as Graphite.
     static var selectionIsLight: Bool {
+        #if os(macOS)
         var luminance = 0.0
         NSApplication.shared.effectiveAppearance.performAsCurrentDrawingAppearance {
             guard let color = NSColor.selectedContentBackgroundColor.usingColorSpace(.sRGB) else { return }
             luminance = 0.2126 * color.redComponent + 0.7152 * color.greenComponent + 0.0722 * color.blueComponent
         }
         return luminance > 0.5
+        #else
+        // The iPhone has no selected rows: a row is highlighted only while it is pressed.
+        return false
+        #endif
     }
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        #if os(macOS)
         Color(nsColor: NSColor(name: nil) { appearance in
             NSColor(rgb: appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
         })
+        #else
+        Color(uiColor: UIColor { traits in UIColor(rgb: traits.userInterfaceStyle == .dark ? dark : light) })
+        #endif
     }
 }
 
@@ -64,11 +77,22 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
     /// Gives every window this appearance, menus, alerts and open panels included.
     @MainActor
     func apply() {
+        #if os(macOS)
         NSApplication.shared.appearance = switch self {
         case .system: nil
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
         }
+        #else
+        let style: UIUserInterfaceStyle = switch self {
+        case .system: .unspecified
+        case .light: .light
+        case .dark: .dark
+        }
+        for scene in UIApplication.shared.connectedScenes {
+            for window in (scene as? UIWindowScene)?.windows ?? [] { window.overrideUserInterfaceStyle = style }
+        }
+        #endif
     }
 }
 
@@ -80,20 +104,33 @@ extension Color {
     }
 }
 
+#if os(macOS)
 extension NSColor {
     convenience init(rgb: UInt32) {
         self.init(srgbRed: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255,
                   blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
     }
 }
+#else
+extension UIColor {
+    convenience init(rgb: UInt32) {
+        self.init(red: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255,
+                  blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
+    }
+}
+#endif
 
 extension View {
     /// The theme for a window's content: its ground, text and accent. Light or dark comes from the
     /// app's appearance (`AppearanceMode`).
     func unifyTheme() -> some View {
+        #if os(macOS)
         tint(Theme.ink)
             .foregroundStyle(Theme.text)
             .containerBackground(Theme.background, for: .window)
+        #else
+        tint(Theme.ink)
+        #endif
     }
 
     /// Text in a list or table row: dark on a light selection such as the lime, light on a dark one,
@@ -218,7 +255,9 @@ struct SearchField: View {
                 .textFieldStyle(.plain)
                 .focused(focus)
                 .onSubmit(onSubmit)
+                #if os(macOS)
                 .onExitCommand(perform: onExit)
+                #endif
             if clearsWhenEmpty || !text.isEmpty {
                 Button(action: onClear) {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)

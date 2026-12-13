@@ -1,5 +1,9 @@
 import AVFoundation
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import MediaPlayer
 import Observation
 
@@ -18,7 +22,7 @@ enum PlaybackSource {
         // An audio file on this Mac plays from wherever it is now.
         if music.isLocalFile {
             guard let url = await LocalFiles.shared.url(for: music.id) else {
-                throw LocalFileFailure(message: "The file of “\(music.title)” is no longer on this Mac.")
+                throw LocalFileFailure(message: "The file of “\(music.title)” is no longer on this \(deviceName).")
             }
             return Prepared(item: AVPlayerItem(asset: AVURLAsset(url: url)), loader: nil, videoID: nil)
         }
@@ -186,12 +190,19 @@ final class Player {
     var outputDevice: String? = UserDefaults.standard.string(forKey: "player.outputDevice") {
         didSet {
             UserDefaults.standard.set(outputDevice, forKey: "player.outputDevice")
+            #if os(macOS)
             for player in [engine, fading?.player, standby?.player].compactMap({ $0 }) { player.audioOutputDeviceUniqueID = outputDevice }
+            #endif
         }
     }
 
     var repeatMode = RepeatMode(rawValue: UserDefaults.standard.string(forKey: "player.repeat") ?? "") ?? .off {
-        didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat") }
+        didSet {
+            UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat")
+            #if os(iOS)
+            updateModes()
+            #endif
+        }
     }
 
     /// With shuffle on, where each song of the queue stood before it was shuffled.
@@ -212,7 +223,7 @@ final class Player {
     /// player (the AirPlay picker) take the new one.
     private(set) var engineChanges = 0
     @ObservationIgnored let meter = SignalMeter()
-    @ObservationIgnored private var loader: YouTubeResourceLoader?
+    @ObservationIgnored private(set) var loader: YouTubeResourceLoader?
     /// The next track, made ready in a player of its own as the current one nears its end.
     @ObservationIgnored private var standby: (index: Int, music: Music, player: AVPlayer, prepared: PlaybackSource.Prepared)?
     @ObservationIgnored private var preparing: Task<Void, Never>?
@@ -242,13 +253,18 @@ final class Player {
     init(resumeFile: URL? = NSClassFromString("XCTestCase") != nil ? nil
             : AppFiles.cacheFolder("Playback").appendingPathComponent("last-played.json")) {
         self.resumeFile = resumeFile
+        #if os(macOS)
         // A device chosen last time that is not there now (headphones off): the Mac's choice.
         if let chosen = outputDevice, !AudioOutputs.read().contains(where: { $0.id == chosen }) {
             outputDevice = nil
             UserDefaults.standard.removeObject(forKey: "player.outputDevice")
         }
-        engine.volume = volume
         engine.audioOutputDeviceUniqueID = outputDevice
+        #else
+        // Music, on with the screen locked and in the background, and through AirPlay.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+        #endif
+        engine.volume = volume
         attach(engine)
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
@@ -266,9 +282,16 @@ final class Player {
         setUpRemoteCommands()
         if let resumeFile {
             if let saved = PlaybackResume.read(from: resumeFile) { restore(saved) }
+            #if os(macOS)
             terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.saveResume() }
             }
+            #else
+            // An iPhone app is ended without notice once in the background: it is kept on the way there.
+            terminationObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.saveResume() }
+            }
+            #endif
         }
     }
 
@@ -403,6 +426,9 @@ final class Player {
         if resumeAt?.index == index { resumeAt?.index = now }
         self.index = now
         dropStandby()
+        #if os(iOS)
+        updateNowPlaying()
+        #endif
     }
 
     /// Plays `songs` after the current one, after those added before them, and before the rest of the
@@ -660,7 +686,9 @@ final class Player {
             }
             releaseStandby()
             let player = Self.makeEngine()
+            #if os(macOS)
             player.audioOutputDeviceUniqueID = outputDevice
+            #endif
             player.volume = 0
             // Given the item now, the player reads ahead while the current song plays on.
             player.replaceCurrentItem(with: prepared.item)
@@ -779,6 +807,14 @@ final class Player {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
         ]
         if let (url, art) = artwork, url == music.imageURL { info[MPMediaItemPropertyArtwork] = art }
+        #if os(iOS)
+        // CarPlay shows where the song stands in the queue.
+        if let index {
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
+        }
+        updateModes()
+        #endif
         center.nowPlayingInfo = info
         center.playbackState = isPlaying ? .playing : .paused
         if let url = music.imageURL, artwork?.0 != url {
@@ -821,5 +857,40 @@ final class Player {
             MainActor.assumeIsolated { self?.seek(to: event.positionTime) }
             return .success
         }
+        #if os(iOS)
+        // CarPlay's shuffle and repeat buttons show these modes; Siri can change them.
+        center.changeShuffleModeCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangeShuffleModeCommandEvent else { return .commandFailed }
+            MainActor.assumeIsolated {
+                guard let self, (event.shuffleType != .off) != self.isShuffled else { return }
+                self.toggleShuffle()
+            }
+            return .success
+        }
+        center.changeRepeatModeCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangeRepeatModeCommandEvent else { return .commandFailed }
+            MainActor.assumeIsolated {
+                self?.repeatMode = switch event.repeatType {
+                case .one: .one
+                case .all: .all
+                default: .off
+                }
+            }
+            return .success
+        }
+        #endif
     }
+
+    #if os(iOS)
+    /// Tells the system whether the queue is shuffled and what repeats.
+    private func updateModes() {
+        let center = MPRemoteCommandCenter.shared()
+        center.changeShuffleModeCommand.currentShuffleType = isShuffled ? .items : .off
+        center.changeRepeatModeCommand.currentRepeatType = switch repeatMode {
+        case .off: .off
+        case .all: .all
+        case .one: .one
+        }
+    }
+    #endif
 }

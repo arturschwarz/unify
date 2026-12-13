@@ -31,13 +31,13 @@ struct AddToPlaylistView: View {
             Divider()
             ScrollView {
                 VStack(spacing: 2) {
-                    if service != nil { sectionTitle("On This Mac") }
+                    if service != nil { sectionTitle("On This \(deviceName)") }
                     newPlaylistRow
                     ForEach(model.local.all) { playlist in
                         playlistRow(playlist)
                     }
                     if model.local.all.isEmpty {
-                        Text("No playlists on this Mac yet.")
+                        Text("No playlists on this \(deviceName) yet.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
@@ -66,7 +66,9 @@ struct AddToPlaylistView: View {
             }
             .padding(16)
         }
+        #if os(macOS)
         .frame(width: 400)
+        #endif
         .disabled(addedTo != nil || sending != nil)
         .task {
             guard service == .youtubeMusic else { return }

@@ -41,7 +41,7 @@ struct DownloadButton: View {
             }
             Button("Remove Download", role: .destructive) { model.removeDownload(item) }
         } message: {
-            Text("The songs stay in the playlist; only their copies on this Mac are deleted.")
+            Text("The songs stay in the playlist; only their copies on this \(deviceName) are deleted.")
         }
     }
 
@@ -109,7 +109,7 @@ struct DownloadSettingsRows: View {
     var body: some View {
         let downloads = Downloads.shared
         let manifest = downloads.manifest
-        SettingsRow("Songs on this Mac", value: manifest.tracks.isEmpty ? "None"
+        SettingsRow("Songs on this \(deviceName)", value: manifest.tracks.isEmpty ? "None"
             : "\(manifest.tracks.count) · \(ByteCountFormatter.string(fromByteCount: manifest.bytes, countStyle: .file))")
         if let paused = downloads.paused {
             SettingsRow(label: paused) {
@@ -123,7 +123,7 @@ struct DownloadSettingsRows: View {
         .confirmationDialog("Remove all downloads?", isPresented: $confirming) {
             Button("Remove All Downloads", role: .destructive) { downloads.removeAll() }
         } message: {
-            Text("Every downloaded song is deleted from this Mac. The playlists themselves stay.")
+            Text("Every downloaded song is deleted from this \(deviceName). The playlists themselves stay.")
         }
     }
 }

@@ -85,7 +85,7 @@ enum PlaylistCSV {
                 durationMs: max(0, Int(value(row, "duration_ms")) ?? 0), album: value(row, "album")
             )
         }
-        guard !tracks.isEmpty else { throw Failure(message: "None of the songs in this file can be played on the Mac.") }
+        guard !tracks.isEmpty else { throw Failure(message: "None of the songs in this file can be played on the \(deviceName).") }
         let name = body.lazy.map { value($0, "playlist") }.first { !$0.isEmpty } ?? fallbackName
         return Imported(name: name, tracks: tracks, skipped: body.count - tracks.count)
     }
