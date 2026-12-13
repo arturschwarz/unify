@@ -299,7 +299,8 @@ struct PlaybackScrubber: View {
 }
 
 /// Sends Unify's sound to an AirPlay speaker or TV, or back to this Mac, with the system's own picker.
-/// Only Unify's sound goes there; the rest of the Mac stays where it is.
+/// Only Unify's sound goes there; the rest of the Mac stays where it is. Shown only while there is an
+/// AirPlay device to send it to.
 struct AirPlayButton: View {
     @Environment(Player.self) private var player
     var size: CGFloat = 22
@@ -307,10 +308,67 @@ struct AirPlayButton: View {
     var body: some View {
         // Read so that a crossfade, which hands the song to a new player, points the picker at it.
         let _ = player.engineChanges
-        RoutePicker(player: player.engine)
-            .frame(width: size, height: size)
-            .help("AirPlay")
-            .accessibilityLabel("AirPlay")
+        if AirPlayRoutes.shared.available {
+            RoutePicker(player: player.engine)
+                .frame(width: size, height: size)
+                .help("AirPlay")
+                .accessibilityLabel("AirPlay")
+                .transition(.opacity)
+        }
+    }
+}
+
+/// Whether there is somewhere to play besides this Mac (an AirPlay speaker, TV or other Mac), as
+/// AVFoundation's route detection finds it. Detection costs power, so it runs only while Unify is the
+/// active app; meanwhile the last answer stands. As playback starts, the detector can report a
+/// device for a moment and take it back: a device counts only once it has been reported a while.
+@MainActor
+@Observable
+final class AirPlayRoutes {
+    static let shared = AirPlayRoutes()
+
+    private(set) var available = false
+    @ObservationIgnored private let detector = AVRouteDetector()
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    /// Waits to see that a device just reported is still there.
+    @ObservationIgnored private var confirming: Task<Void, Never>?
+    private static let confirmation = Duration.seconds(3)
+
+    private init() {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: .AVRouteDetectorMultipleRoutesDetectedDidChange, object: detector,
+                                            queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.read() }
+        })
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.update() }
+            })
+        }
+        update()
+    }
+
+    private func update() {
+        let on = NSApp?.isActive ?? false
+        if detector.isRouteDetectionEnabled != on { detector.isRouteDetectionEnabled = on }
+        // A device not yet confirmed is not, when detection stops: its taking back would go unheard.
+        if on { read() } else { confirming?.cancel() }
+    }
+
+    private func read() {
+        confirming?.cancel()
+        guard detector.isRouteDetectionEnabled else { return }
+        guard detector.multipleRoutesDetected else { return set(false) }
+        confirming = Task { [weak self] in
+            try? await Task.sleep(for: Self.confirmation)
+            guard let self, !Task.isCancelled, detector.isRouteDetectionEnabled, detector.multipleRoutesDetected else { return }
+            set(true)
+        }
+    }
+
+    private func set(_ found: Bool) {
+        guard found != available else { return }
+        withAnimation(.easeOut(duration: 0.2)) { available = found }
     }
 }
 

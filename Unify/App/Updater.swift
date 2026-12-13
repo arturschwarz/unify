@@ -41,6 +41,12 @@ final class Updater {
     private(set) var changelog: (version: String, notes: String)?
 
     @ObservationIgnored private var started = false
+    /// A check under way: another is not started beside it.
+    @ObservationIgnored private var checking = false
+    /// The latest release as GitHub last gave it, with its ETag. Asked again with it, an unchanged
+    /// release answers 304, which GitHub does not count against the hourly limit for requests without
+    /// an account; so asking at every song start costs nothing while there is no new release.
+    @ObservationIgnored private var latest: (json: JSONObject, etag: String)?
 
     var currentVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
@@ -67,10 +73,31 @@ final class Updater {
         case .downloading, .ready: return
         case .none, .available, .failed: break
         }
-        guard let json = try? await Self.github("releases/latest"), let release = UpdateRules.release(from: json),
+        guard !checking else { return }
+        checking = true
+        defer { checking = false }
+        guard let json = await latestRelease(), let release = UpdateRules.release(from: json),
               UpdateRules.isNewer(release.version, than: currentVersion) else { return }
         if case .failed(let failed, _) = state, failed == release { return }
         state = .available(release)
+    }
+
+    /// Checks once, without waiting for it: when a song starts.
+    func checkSoon() {
+        Task { await check() }
+    }
+
+    /// The latest release, from GitHub or, when it answers that nothing changed, as last read.
+    private func latestRelease() async -> JSONObject? {
+        do {
+            let (json, etag) = try await Self.github("releases/latest", etag: latest?.etag)
+            if let etag { latest = (json, etag) }
+            return json
+        } catch let failure as HTTPFailure where failure.status == 304 {
+            return latest?.json
+        } catch {
+            return nil
+        }
     }
 
     // MARK: Downloading
@@ -219,11 +246,16 @@ final class Updater {
     private static func notesKey(_ version: String) -> String { "update.notes.\(version)" }
 
     nonisolated static func github(_ path: String) async throws -> JSONObject {
+        try await github(path, etag: nil).json
+    }
+
+    /// With [etag], an unchanged answer throws `HTTPFailure` with status 304.
+    nonisolated static func github(_ path: String, etag: String?) async throws -> (json: JSONObject, etag: String?) {
         let url = URL(string: "https://api.github.com/repos/\(repository)/\(path)")!
-        let request = HTTP.request(url, headers: ["Accept": "application/vnd.github+json", "User-Agent": userAgent,
-                                                  "X-GitHub-Api-Version": "2022-11-28"])
-        let (data, _) = try await HTTP.data(request, "Update check")
-        return try parseJSONObject(data)
+        var headers = ["Accept": "application/vnd.github+json", "User-Agent": userAgent, "X-GitHub-Api-Version": "2022-11-28"]
+        if let etag { headers["If-None-Match"] = etag }
+        let (data, response) = try await HTTP.data(HTTP.request(url, headers: headers), "Update check")
+        return (try parseJSONObject(data), response.value(forHTTPHeaderField: "ETag"))
     }
 
     private nonisolated static func run(_ tool: String, _ arguments: [String]) async throws {

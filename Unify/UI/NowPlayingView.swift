@@ -44,7 +44,7 @@ struct NowPlayingView: View {
                     .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
                     .overlay(alignment: .bottomTrailing) {
                         HStack(spacing: 0) {
-                            fullScreenButton
+                            fullScreenButton(shown: showsPicture)
                             videoToggle
                         }
                     }
@@ -100,9 +100,9 @@ struct NowPlayingView: View {
     }
 
     /// Shows the video over the whole screen, with the playback controls. Like the toggle, it is
-    /// always there and only unseen for a track without a video.
-    private var fullScreenButton: some View {
-        let hasVideo = !video.failed && (player.hasMusicVideo || video.ready)
+    /// always there, and only seen while the video is shown in place of the cover.
+    private func fullScreenButton(shown: Bool) -> some View {
+        let hasVideo = shown && !video.failed && (player.hasMusicVideo || video.ready)
         return Button {
             player.videoChoice = true
             model.setVideoFullScreen(true)

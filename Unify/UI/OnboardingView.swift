@@ -3,10 +3,12 @@ import SwiftUI
 
 /// The introduction shown at the very first launch, over the whole window: a welcome, what Unify
 /// brings together, what it does, then the services to sign in to. Signing in is optional, and the
-/// introduction can be skipped straight to the sign-ins.
+/// introduction can be skipped straight to the sign-ins. A two-finger swipe on the trackpad turns the
+/// pages too, one per swipe.
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
     @State private var step: Step
+    @State private var swipes = PageSwipes()
     /// Whether the last move went forward, so the pages slide the way the user is going.
     @State private var forward = true
 
@@ -34,6 +36,8 @@ struct OnboardingView: View {
         }
         .background(Theme.background)
         .background(alignment: .top) { glow }
+        .onAppear { swipes.start { turn(by: $0) } }
+        .onDisappear { swipes.stop() }
     }
 
     // MARK: Pages
@@ -114,6 +118,12 @@ struct OnboardingView: View {
         }
     }
 
+    /// A swipe moves a page either way; it does not finish the introduction past the sign-ins.
+    private func turn(by pages: Int) {
+        guard let next = Step(rawValue: step.rawValue + pages) else { return }
+        go(to: next)
+    }
+
     private func go(to next: Step) {
         forward = next.rawValue > step.rawValue
         withAnimation(.smooth(duration: 0.35)) { step = next }
@@ -121,6 +131,59 @@ struct OnboardingView: View {
 
     private func finish() {
         withAnimation(.smooth(duration: 0.35)) { model.finishOnboarding() }
+    }
+}
+
+/// Two-finger swipes across the trackpad, one page each: the fingers moving left go on, as pages are
+/// swiped in Safari, and moving right go back, whichever way the system scrolls. Only a swipe mostly
+/// sideways counts, so a page taller than the window still scrolls; the scrolling is not taken from it.
+@MainActor
+final class PageSwipes {
+    private var monitor: Any?
+    /// How far the fingers went sideways in this swipe, to the right positive.
+    private var travel: CGFloat = 0
+    /// The swipe turned its page: the rest of it turns no more.
+    private var turned = false
+
+    static let distance: CGFloat = 50
+
+    func start(_ turn: @escaping (Int) -> Void) {
+        stop()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            MainActor.assumeIsolated {
+                if let pages = self?.pages(for: event) { turn(pages) }
+            }
+            return event
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    /// The page step [event] completes: +1 on, -1 back, nil for none.
+    private func pages(for event: NSEvent) -> Int? {
+        // A mouse wheel and the glide after the fingers lift are not swipes.
+        guard event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return nil }
+        if event.phase.contains(.began) { begin() }
+        let fingersRight = event.isDirectionInvertedFromDevice ? event.scrollingDeltaX : -event.scrollingDeltaX
+        return step(fingersRight: fingersRight, down: event.scrollingDeltaY)
+    }
+
+    /// Adds one movement of the fingers to the swipe under way.
+    func step(fingersRight: CGFloat, down: CGFloat) -> Int? {
+        guard !turned, abs(fingersRight) > abs(down) else { return nil }
+        travel += fingersRight
+        guard abs(travel) >= Self.distance else { return nil }
+        turned = true
+        return travel < 0 ? 1 : -1
+    }
+
+    /// A new swipe starts.
+    func begin() {
+        travel = 0
+        turned = false
     }
 }
 

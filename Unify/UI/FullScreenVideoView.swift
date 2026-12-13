@@ -2,13 +2,17 @@ import AppKit
 import SwiftUI
 
 /// The music video over the whole screen, with the playback controls in a flat bar along the bottom.
-/// They fade out a few seconds after they show, and a click on the video brings them back. Escape,
-/// a double-click or the button in the bar leaves.
+/// They fade out a few seconds after they show, and moving the mouse or a click on the video brings
+/// them back. Escape, a double-click or the button in the bar leaves.
 struct FullScreenVideoView: View {
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var model
     @State private var controlsShown = true
     @State private var hiding: Task<Void, Never>?
+    /// The pointer is over the controls: they stay while it is.
+    @State private var overControls = false
+    /// Where the pointer was last seen over the video.
+    @State private var pointer: CGPoint?
 
     private var video: MusicVideo { model.video }
 
@@ -25,6 +29,15 @@ struct FullScreenVideoView: View {
                 .allowsHitTesting(controlsShown)
         }
         .ignoresSafeArea()
+        .onContinuousHover { phase in
+            // SwiftUI also reports the pointer where it stands whenever the views under it change, as the
+            // playing song's position does many times a second: only a move brings the controls back,
+            // or they came back during each fade.
+            guard case .active(let location) = phase else { return }
+            defer { pointer = location }
+            if let pointer, abs(location.x - pointer.x) < 1, abs(location.y - pointer.y) < 1 { return }
+            revealControls()
+        }
         .onAppear(perform: revealControls)
         .onDisappear {
             hiding?.cancel()
@@ -86,6 +99,7 @@ struct FullScreenVideoView: View {
         .environment(\.colorScheme, .dark)
         .onHover { inside in
             // Over the controls they stay; leaving them starts the wait again.
+            overControls = inside
             if inside { hiding?.cancel() } else { scheduleHiding() }
         }
     }
@@ -93,7 +107,7 @@ struct FullScreenVideoView: View {
     /// Shows the controls, then hides them, and the pointer, after a while.
     private func revealControls() {
         if !controlsShown { withAnimation(.easeOut(duration: 0.2)) { controlsShown = true } }
-        scheduleHiding()
+        if overControls { hiding?.cancel() } else { scheduleHiding() }
     }
 
     private func scheduleHiding() {

@@ -77,6 +77,11 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
             model.windowLeftFullScreen()
         }
+        // Going full screen, the window shows its header again once the move ends, after SwiftUI hid it
+        // for the video: it is hidden once more then.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { notification in
+            if model.videoFullScreen { (notification.object as? NSWindow)?.toolbar?.isVisible = false }
+        }
         .toolbar {
             // An empty middle splits the toolbar in two, so the controls go to the right edge: without one,
             // every item lines up after the window buttons.
@@ -110,10 +115,10 @@ struct ContentView: View {
         } message: { notice in
             Text(notice.message)
         }
-        .confirmationDialog("Remove “\(model.playlistToRemove?.title ?? "")”?",
+        .confirmationDialog("Delete “\(model.playlistToRemove?.title ?? "")”?",
                             isPresented: Binding(get: { model.playlistToRemove != nil }, set: { if !$0 { model.playlistToRemove = nil } }),
                             presenting: model.playlistToRemove) { playlist in
-            Button("Remove Playlist", role: .destructive) { model.removeLocalPlaylist(playlist.id) }
+            Button("Delete Playlist", role: .destructive) { model.removeLocalPlaylist(playlist.id) }
         } message: { _ in
             Text("It is removed from this Mac. If it came from a CSV file, that file is not touched.")
         }
@@ -231,7 +236,9 @@ struct SidebarView: View {
                 if case .playlist(let playlist) = item, playlist.source == .local {
                     Divider()
                     Button("Rename…") { model.playlistToRename = playlist }
-                    Button("Remove Playlist…", role: .destructive) { model.playlistToRemove = playlist }
+                    Button("Export as CSV…") { model.exportPlaylist(playlist.id) }
+                    Divider()
+                    Button("Delete Playlist…", role: .destructive) { model.playlistToRemove = playlist }
                 }
                 if case .localFolder(let id) = item, id != LocalFileIDs.addedFiles {
                     Divider()
@@ -1043,12 +1050,20 @@ struct CollectionView: View {
                 DownloadButton(item: item, title: title)
             }
             if let local {
-                Button(role: .destructive) { model.playlistToRemove = local } label: {
-                    Image(systemName: "trash")
+                // The playlist's own actions, at the far right.
+                Menu {
+                    Button("Export as CSV…") { model.exportPlaylist(local.id) }
+                    Divider()
+                    Button("Delete Playlist…", role: .destructive) { model.playlistToRemove = local }
+                } label: {
+                    Image(systemName: "ellipsis").rotationEffect(.degrees(90))
                 }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
                 .buttonStyle(CircleIconButtonStyle())
-                .help("Remove Playlist")
-                .accessibilityLabel("Remove Playlist")
+                .fixedSize()
+                .help("More")
+                .accessibilityLabel("More")
             } else if let diskFolder {
                 Button {
                     Task {

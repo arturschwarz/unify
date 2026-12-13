@@ -125,21 +125,29 @@ final class AppModel {
 
     func setVideoFullScreen(_ on: Bool) {
         guard on != videoFullScreen else { return }
-        let window = NSApp.keyWindow ?? NSApp.mainWindow
+        let window = playerWindow
         if on {
             let already = window?.styleMask.contains(.fullScreen) ?? true
             windowWentFullScreen = !already
             if !already { window?.toggleFullScreen(nil) }
-        } else if windowWentFullScreen {
-            windowWentFullScreen = false
-            if window?.styleMask.contains(.fullScreen) == true { window?.toggleFullScreen(nil) }
+        } else {
+            // Hidden by hand after the window went full screen, so SwiftUI may not know to show it.
+            window?.toolbar?.isVisible = true
+            if windowWentFullScreen {
+                windowWentFullScreen = false
+                if window?.styleMask.contains(.fullScreen) == true { window?.toggleFullScreen(nil) }
+            }
         }
         withAnimation(.easeInOut(duration: 0.25)) { videoFullScreen = on }
     }
 
+    /// The window the player is in.
+    private var playerWindow: NSWindow? { NSApp.keyWindow ?? NSApp.mainWindow }
+
     /// The window left full screen by other means (its green button, a gesture): the video leaves it too.
     func windowLeftFullScreen() {
         windowWentFullScreen = false
+        if videoFullScreen { playerWindow?.toolbar?.isVisible = !onboarding }
         if videoFullScreen { withAnimation(.easeInOut(duration: 0.25)) { videoFullScreen = false } }
     }
 
@@ -152,13 +160,19 @@ final class AppModel {
     var canGoBack: Bool { visited.contains(where: isOpenable) }
 
     /// Returns to the page shown before this one, passing over pages gone since (a playlist removed, an
-    /// account signed out).
+    /// account signed out). Going back from the search's results clears the search and folds the
+    /// header's field back into its button.
     func goBack() {
+        let leavingSearch = selection == .search
         while let previous = visited.popLast() {
             guard isOpenable(previous), previous != selection else { continue }
             goingBack = true
             defer { goingBack = false }
             open(previous)
+            if leavingSearch {
+                searchQuery = ""
+                searchResets += 1
+            }
             return
         }
     }
@@ -177,6 +191,8 @@ final class AppModel {
     var searchQuery = ""
     /// Counts Return presses in the search field, each of which searches at once.
     var searchSubmissions = 0
+    /// Counts the times the search was cleared from elsewhere: the header's field closes each time.
+    private(set) var searchResets = 0
     private(set) var spotifyUser: String?
     /// The display name and picture of [spotifyUser], kept between launches.
     private(set) var spotifyProfile: SpotifyProfile? = AppModel.savedProfile()
@@ -285,6 +301,7 @@ final class AppModel {
         started = true
         Updater.shared.start()
         Player.shared.onListened = { [history] track, context in history.record(track, context: context) }
+        Player.shared.onTrackStarted = { Updater.shared.checkSoon() }
         Player.shared.listedOrder = { [weak self] context in
             guard let self else { return nil }
             let page = page(for: context)
@@ -296,6 +313,8 @@ final class AppModel {
         youtubeAccount = await YouTubeAccount.shared.info
         soundCloudAccount = await SoundCloud.shared.info
         if onboarding && hasAccount { finishOnboarding() }
+        // Once the accounts are read, so a song from one of them can be opened.
+        if !onboarding, UserDefaults.standard.bool(forKey: Preferences.resumeAtLaunch) { Player.shared.playRestored() }
         Task { await home.refresh() }
         await refreshLibraries()
     }
@@ -767,6 +786,26 @@ final class AppModel {
     }
 
     /// Adds the playlists of CSV files exported by the Android app, and opens the first.
+    /// Saves a local playlist as a CSV file, where the user chooses, in the Android app's format.
+    func exportPlaylist(_ id: String) {
+        guard let playlist = local.playlist(id) else { return }
+        let text = PlaylistCSV.write(name: playlist.name, tracks: playlist.tracks) { LocalFiles.shared.url(for: $0.id) }
+        let panel = NSSavePanel()
+        panel.title = "Export “\(playlist.name)”"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.canCreateDirectories = true
+        // A name that is a path elsewhere is not one here.
+        panel.nameFieldStringValue = playlist.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + ".csv"
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try Data(text.utf8).write(to: url, options: .atomic)
+            } catch {
+                self?.notice = Notice(title: "Export Failed", message: error.localizedDescription)
+            }
+        }
+    }
+
     func importPlaylists(from files: [URL]) {
         var added = [LocalPlaylist]()
         var skipped = 0

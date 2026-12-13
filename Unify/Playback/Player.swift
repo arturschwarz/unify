@@ -167,6 +167,8 @@ final class Player {
     @ObservationIgnored private(set) var context: Music?
     /// Called once for each track heard long enough to count, with the playlist it was played from.
     @ObservationIgnored var onListened: ((Music, Music?) -> Void)?
+    /// Called each time a song starts: chosen, the next one, or crossfaded into.
+    @ObservationIgnored var onTrackStarted: (() -> Void)?
     /// The songs of the list the queue was started from, in the order its page shows them now; nil
     /// when the list is not known without a request. Turning shuffle off plays the queue in this order.
     @ObservationIgnored var listedOrder: (@MainActor (Music) -> [Music]?)?
@@ -437,6 +439,13 @@ final class Player {
         return position == index + 1 ? max(queued - 1, 0) : 0
     }
 
+    /// Plays the song restored from the last launch, from where it stopped. Nothing happens if a
+    /// song is already loaded or loading, or nothing was restored.
+    func playRestored() {
+        guard engine.currentItem == nil, !isLoading, let index, queue.indices.contains(index) else { return }
+        load(index)
+    }
+
     func togglePlayPause() {
         if engine.currentItem == nil {
             if let index { load(index) }
@@ -532,6 +541,7 @@ final class Player {
         videoChoice = nil
         listened = false
         isLoading = true
+        onTrackStarted?()
         endCrossfade()
         dropStandby()
         loader?.cancelAll()
@@ -708,6 +718,7 @@ final class Player {
         videoChoice = nil
         listened = false
         isLoading = false
+        onTrackStarted?()
         loader = next.prepared.loader
         if let id = next.prepared.videoID ?? (next.music.id.hasPrefix(YouTubeIDs.track) ? String(next.music.id.dropFirst(YouTubeIDs.track.count)) : nil) {
             learn(videoID: id, attempt: attempt)

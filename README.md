@@ -65,7 +65,9 @@ playlists, and let Unify take care of finding something to play for every track.
   every time if you prefer.
 - **A mini player in the menu bar** with the song, controls and volume. When a song has a music
   video, it plays behind the controls. Close the window and the music keeps going from the menu bar.
-- **Picks up where you left off.** Quit mid-song, and next time Unify is waiting at the same spot.
+- **Picks up where you left off.** Quit mid-song, and next time Unify is waiting at the same spot,
+  or plays on right away if you like.
+- **Ready when you log in.** Unify can open by itself when you start your Mac.
 - **Updates itself.** When a new version is out, a button next to your profile picture downloads it
   and restarts Unify with it, then shows what's new.
 - **Keyboard shortcuts and media keys.** Play, pause and skip without reaching for the mouse.

@@ -22,7 +22,7 @@ struct HeaderControls: View {
 }
 
 /// In the header, above the top left of the page rather than over the sidebar: back to the page shown
-/// before, also with ⌘[. Shown only while there is one.
+/// before, also with ⌘[. Shown only while there is one, and not over the large player.
 ///
 /// The header's first item starts after the window buttons, wherever the sidebar ends, so the button
 /// is moved along by the distance from there to [pageLeft], where the page starts in the window.
@@ -38,8 +38,11 @@ struct BackButton: View {
         HStack(spacing: 0) {
             WindowPositionReader { itemLeft = $0 }
                 .frame(width: 0, height: 0)
-            // Not shown before both places are known: it would stand by the window buttons first.
-            if model.canGoBack, let pageLeft, let itemLeft {
+            // Not shown before both places are known: it would stand by the window buttons first. Once
+            // there, it stays in place, only unseen while there is nowhere to go back to: taken out and
+            // put back, the header moved its item about and the button could land over the sidebar.
+            if let pageLeft, let itemLeft {
+                let shown = model.canGoBack && !model.nowPlayingShown
                 Button(action: model.goBack) {
                     Image(systemName: "chevron.left")
                 }
@@ -47,6 +50,9 @@ struct BackButton: View {
                 .keyboardShortcut("[", modifiers: .command)
                 .help("Back (⌘[)")
                 .accessibilityLabel("Back")
+                .disabled(!shown)
+                .opacity(shown ? 1 : 0)
+                .accessibilityHidden(!shown)
                 .padding(.leading, max(0, pageLeft + Self.inset - itemLeft))
             }
         }
@@ -88,9 +94,11 @@ private struct WindowPositionReader: NSViewRepresentable {
             observers = []
         }
 
-        /// After the current layout pass, when the header has placed its items.
+        /// After the current layout pass, when the header has placed its items, and again once a move
+        /// of the header's items has had time to end.
         func measureSoon() {
             DispatchQueue.main.async { [weak self] in self?.measure() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.measure() }
         }
 
         private func measure() {
@@ -140,6 +148,7 @@ struct HeaderSearchField: View {
         .onChange(of: model.searchQuery) { _, query in
             if !query.trimmed.isEmpty { model.open(.search) }
         }
+        .onChange(of: model.searchResets) { close() }
     }
 
     private func openField() {

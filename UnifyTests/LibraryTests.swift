@@ -41,6 +41,24 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(imported.tracks.map(\.source), [.spotify, .youtubeMusic, .soundCloud])
     }
 
+    func testExportWritesWhatTheAndroidAppWrites() throws {
+        let imported = try PlaylistCSV.read(Data(androidExport.utf8), fallbackName: "fallback")
+        let written = PlaylistCSV.write(name: imported.name, tracks: imported.tracks)
+        // The Android export's rows for the songs the Mac plays, byte for byte.
+        let expected = androidExport.components(separatedBy: "\r\n").prefix(4).joined(separator: "\r\n") + "\r\n"
+        XCTAssertEqual(written, expected)
+        XCTAssertEqual(try PlaylistCSV.read(written, fallbackName: "x"), PlaylistCSV.Imported(name: "Mix, été", tracks: imported.tracks, skipped: 0),
+                       "read back as written")
+    }
+
+    func testExportLinksAudioFilesToWhereTheyAre() {
+        let file = Music(id: "file:track:abc", title: " Demo ", subtitle: "Me", kind: .track, durationMs: 1000)
+        let written = PlaylistCSV.write(name: "Mine", tracks: [file]) { _ in URL(fileURLWithPath: "/Users/me/Music/Demo Song.m4a") }
+        XCTAssertEqual(written.components(separatedBy: "\r\n")[1],
+                       "Mine,local,file:track:abc,\" Demo \",Me,,1000,,file:///Users/me/Music/Demo%20Song.m4a",
+                       "spaces at an end are quoted, as the Android app does")
+    }
+
     func testImportReadsOtherLineEndingsABOMAndMovedColumns() throws {
         let unix = try PlaylistCSV.read("\u{FEFF}Title,ID,image_url\nSong,ytm:track:abc,http://insecure/a.jpg\n\n", fallbackName: "File name")
         XCTAssertEqual(unix.name, "File name", "without a playlist column the file names it")
@@ -121,6 +139,25 @@ final class LibraryTests: XCTestCase {
         XCTAssertFalse(model.canGoBack)
         model.goBack()
         XCTAssertEqual(model.selection, .home, "nothing further back")
+    }
+
+    func testBackFromTheSearchClearsIt() {
+        let model = model()
+        let mix = model.local.add(name: "Mix", tracks: [track("a")])
+        model.open(.playlist(mix.music))
+        model.searchQuery = "adele"
+        model.open(.search)
+        model.openArtist("Adele", of: track("b"))
+
+        model.goBack()
+        XCTAssertEqual(model.selection, .search)
+        XCTAssertEqual(model.searchQuery, "adele", "back to the results, still there")
+        XCTAssertEqual(model.searchResets, 0)
+
+        model.goBack()
+        XCTAssertEqual(model.selection, .playlist(mix.music))
+        XCTAssertEqual(model.searchQuery, "", "leaving the results clears the search")
+        XCTAssertEqual(model.searchResets, 1, "and closes the header's field")
     }
 
     func testRemovingRowsOfAListSortedByAColumnTakesOutTheSongSeen() {

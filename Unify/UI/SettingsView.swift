@@ -29,6 +29,7 @@ struct SettingsView: View {
     @AppStorage(Preferences.videoByDefault) private var videoByDefault = false
     @AppStorage(Preferences.appearance) private var appearance = AppearanceMode.system
     @AppStorage(Preferences.crossfade) private var crossfade = 0.0
+    @AppStorage(Preferences.resumeAtLaunch) private var resumeAtLaunch = false
     @State private var clearingHistory = false
 
     var body: some View {
@@ -73,7 +74,10 @@ struct SettingsView: View {
             }
             .onChange(of: appearance) { _, mode in mode.apply() }
 
-            SettingsGroup(title: "Playback", footer: "Overlapping fades each song out as the next one fades in, when a song ends by itself. A YouTube Music track with a music video loads it while playing, so the full screen player opens on the video. This uses much more data, even if you never open the player. When off, the button on the cover shows the video.") {
+            StartupSettings()
+
+            SettingsGroup(title: "Playback", footer: "Unify always opens on the song you last played, paused where it stopped; resuming plays it on from there by itself. Overlapping fades each song out as the next one fades in, when a song ends by itself. A YouTube Music track with a music video loads it while playing, so the full screen player opens on the video. This uses much more data, even if you never open the player. When off, the button on the cover shows the video.") {
+                SettingsToggle("Resume the last song when Unify opens", isOn: $resumeAtLaunch)
                 SettingsRow(label: "Overlap songs") {
                     HStack(spacing: 10) {
                         Slider(value: $crossfade, in: 0...12, step: 1)
@@ -137,5 +141,31 @@ struct SettingsView: View {
             model.soundCloudAccount != nil ? "SoundCloud" : nil,
         ].compactMap { $0 }
         return connected.isEmpty ? "Sign in to Spotify, YouTube Music or SoundCloud" : connected.joined(separator: ", ")
+    }
+}
+
+/// Whether Unify opens when the user logs in. Read again whenever Unify comes forward, as it can be
+/// changed in System Settings meanwhile.
+private struct StartupSettings: View {
+    private let login = LaunchAtLogin.shared
+
+    var body: some View {
+        SettingsGroup(title: "Startup", footer: "Unify is then listed in System Settings › General › Login Items, where you can turn it off too.") {
+            SettingsToggle("Open Unify when you log in", isOn: Binding(get: { login.isOn }, set: { login.set($0) }))
+            if login.needsApproval {
+                SettingsRow(label: "Waiting for your approval in System Settings") {
+                    Button("Open Login Items…") { login.openLoginItems() }
+                }
+            }
+            if let failure = login.failure {
+                Text(failure)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+            }
+        }
+        .onAppear { login.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in login.refresh() }
     }
 }

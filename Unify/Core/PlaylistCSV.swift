@@ -1,9 +1,49 @@
 import Foundation
 
-/// Reads the CSV files the Android app writes with "Export as CSV" (the Android app's `PlaylistCsv`): a header
-/// row, then one row per track with its playlist, source, id, title, artists, album, duration and
-/// picture. The id is the track's reference in its source.
+/// The CSV files the Android app writes with "Export as CSV" (the Android app's `PlaylistCsv`): a header
+/// row, then one row per track with its playlist, source, id, title, artists, album, duration,
+/// picture and link. The id is the track's reference in its source. Unify reads them and writes them
+/// the same way, so either app opens the other's.
 enum PlaylistCSV {
+    static let header = ["playlist", "source", "id", "title", "artists", "album", "duration_ms", "image_url", "url"]
+
+    /// [tracks] as the playlist [name], as the Android app writes it: rows end in CRLF, and a field is
+    /// quoted where it holds a comma, a quote or a line break, or begins or ends with a space.
+    /// [fileURL] gives where an audio file on this Mac is, for its row's link.
+    static func write(name: String, tracks: [Music], fileURL: (Music) -> URL? = { _ in nil }) -> String {
+        var text = row(header)
+        for track in tracks {
+            text += row([name, sourceName(track.source), track.id, track.title, track.subtitle, track.album,
+                         track.durationMs > 0 ? "\(track.durationMs)" : "", track.imageURL?.absoluteString ?? "",
+                         link(track, fileURL: fileURL)])
+        }
+        return text
+    }
+
+    /// The source column's names, the Android app's.
+    static func sourceName(_ source: MusicSource) -> String {
+        switch source {
+        case .spotify: "spotify"
+        case .youtubeMusic: "youtube_music"
+        case .soundCloud: "soundcloud"
+        case .local, .file: "local"
+        }
+    }
+
+    private static func link(_ track: Music, fileURL: (Music) -> URL?) -> String {
+        if track.id.hasPrefix("spotify:track:") { return "https://open.spotify.com/track/" + track.id.dropFirst("spotify:track:".count) }
+        if track.id.hasPrefix(YouTubeIDs.track) { return "https://music.youtube.com/watch?v=" + track.id.dropFirst(YouTubeIDs.track.count) }
+        if track.isLocalFile { return fileURL(track)?.absoluteString ?? "" }
+        return ""
+    }
+
+    private static func row(_ values: [String]) -> String {
+        values.map { value in
+            let quoted = value.contains { $0 == "," || $0 == "\"" || $0 == "\n" || $0 == "\r" || $0 == "\r\n" } || value != value.trimmingCharacters(in: .whitespaces)
+            return quoted ? "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : value
+        }.joined(separator: ",") + "\r\n"
+    }
+
     struct Imported: Equatable {
         let name: String
         let tracks: [Music]

@@ -55,6 +55,9 @@ enum Preferences {
     /// Whether the equalizer shapes what plays, and its gains in decibels from the lowest band up.
     static let equalizerEnabled = "equalizer.enabled"
     static let equalizerGains = "equalizer.gains"
+    /// Whether the song that was playing when Unify quit plays on by itself at the next launch.
+    /// Off, it is only shown, paused where it stopped.
+    static let resumeAtLaunch = "player.resumeAtLaunch"
     /// How many seconds the end of a song and the start of the next overlap; 0 for none.
     static let crossfade = "player.crossfade"
     /// Whether the introduction shown at the first launch was finished or skipped.
