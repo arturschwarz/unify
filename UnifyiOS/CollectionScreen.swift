@@ -102,9 +102,9 @@ struct CollectionScreen: View {
             }
             HStack(spacing: 18) {
                 if model.canDownload(item) {
-                    DownloadButton(item: item, title: model.title(of: item))
+                    PhoneDownloadButton(item: item)
                 } else {
-                    Color.clear.frame(width: 32, height: 32)
+                    Color.clear.frame(width: 44, height: 44)
                 }
                 Spacer()
                 Button {

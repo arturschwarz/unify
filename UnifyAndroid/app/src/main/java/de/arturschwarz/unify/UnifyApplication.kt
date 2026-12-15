@@ -14,6 +14,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import de.arturschwarz.unify.app.AppModel
 import de.arturschwarz.unify.core.Unify
+import de.arturschwarz.unify.playback.DownloadNotification
 import de.arturschwarz.unify.playback.Player
 
 class UnifyApplication : Application(), ImageLoaderFactory {
@@ -23,6 +24,7 @@ class UnifyApplication : Application(), ImageLoaderFactory {
         startSnapshotNotifications()
         Player.start()
         AppModel.load()
+        DownloadNotification.start(this)
         // The phone may end the app without notice once it is in the background: the song is kept on the way there.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) = Player.saveResume()

@@ -28,6 +28,8 @@ struct DownloadManifest: Codable, Equatable {
     /// Songs with no recording to download (a Spotify track YouTube Music has no match for), by id with
     /// why: skipped, and left out of a list's progress, until tried again by hand.
     var unavailable: [String: String] = [:]
+    /// Lists paused by hand: their missing songs wait until they are resumed, also across launches.
+    var pausedLists: Set<String> = []
 
     init() {}
 
@@ -37,6 +39,8 @@ struct DownloadManifest: Codable, Equatable {
         collections = try container.decode([DownloadedCollection].self, forKey: .collections)
         // Kept before songs could be skipped: none are.
         unavailable = try container.decodeIfPresent([String: String].self, forKey: .unavailable) ?? [:]
+        // Kept before lists could be paused: none are.
+        pausedLists = try container.decodeIfPresent(Set<String>.self, forKey: .pausedLists) ?? []
     }
 
     /// Every song a kept list holds, each once, in list order. Audio files on this Mac are there
@@ -46,8 +50,13 @@ struct DownloadManifest: Codable, Equatable {
         return collections.flatMap(\.tracks).filter { $0.kind == .track && !$0.isLocalFile && seen.insert($0.id).inserted }
     }
 
-    /// Songs the lists hold that are not on disk yet.
-    var missing: [Music] { wanted.filter { tracks[$0.id] == nil && unavailable[$0.id] == nil } }
+    /// Songs the lists hold that are not on disk yet, but for those only paused lists hold.
+    var missing: [Music] {
+        var seen = Set<String>()
+        return collections.filter { !pausedLists.contains($0.id) }.flatMap(\.tracks).filter {
+            $0.kind == .track && !$0.isLocalFile && tracks[$0.id] == nil && unavailable[$0.id] == nil && seen.insert($0.id).inserted
+        }
+    }
 
     /// Songs on disk that no kept list holds any more.
     var unreferenced: [String] {
@@ -139,7 +148,7 @@ enum TrackDownloader {
             videoID = String(music.id.dropFirst(YouTubeIDs.track.count))
         } else if music.id.hasPrefix("spotify:track:") {
             let query = MatchQuery(key: music.id, title: music.title, artists: music.subtitle, durationMs: music.durationMs, album: music.album)
-            guard let match = await TrackMatcher.resolve(query) else {
+            guard let match = try await TrackMatcher.resolve(query) else {
                 throw NoRecording(title: music.title)
             }
             videoID = match
@@ -265,6 +274,50 @@ final class Downloads {
         manifest.collection(id)?.tracks.contains { active[$0.id] != nil } ?? false
     }
 
+    /// Whether the list was paused by hand.
+    func isPaused(_ id: String) -> Bool { manifest.pausedLists.contains(id) }
+
+    /// Whether nothing is left to do for the list until asked again: every song is on disk, skipped
+    /// (no recording to download) or failed. A paused list, or one stopped by YouTube's bot check before
+    /// all its songs were tried, is not finished.
+    func isFinished(_ id: String) -> Bool {
+        guard let collection = manifest.collection(id), !manifest.pausedLists.contains(id) else { return false }
+        return collection.tracks.allSatisfy { music in
+            music.kind != .track || music.isLocalFile || manifest.tracks[music.id] != nil
+                || manifest.unavailable[music.id] != nil || failures[music.id] != nil
+        }
+    }
+
+    /// A song of a list that is not downloaded, and why.
+    struct Problem {
+        let music: Music
+        /// No recording to download (rather than a download that failed).
+        let skipped: Bool
+        let reason: String
+    }
+
+    /// The list's songs that were skipped or failed, in list order, each with why.
+    func problems(in id: String) -> [Problem] {
+        var seen = Set<String>()
+        return (manifest.collection(id)?.tracks ?? []).compactMap { music in
+            guard seen.insert(music.id).inserted else { return nil }
+            if manifest.unavailable[music.id] != nil {
+                return Problem(music: music, skipped: true, reason: "YouTube Music has no recording of this song.")
+            }
+            if let failure = failures[music.id] { return Problem(music: music, skipped: false, reason: failure) }
+            return nil
+        }
+    }
+
+    /// The list's songs being read now, in list order, with how far each has got.
+    func reading(in id: String) -> [(music: Music, share: Double)] {
+        var seen = Set<String>()
+        return (manifest.collection(id)?.tracks ?? []).compactMap { music in
+            guard let share = active[music.id], seen.insert(music.id).inserted else { return nil }
+            return (music, share)
+        }
+    }
+
     /// The file a song plays from without the network, and the video its audio came from.
     func local(for trackID: String) -> (url: URL, videoID: String?)? {
         guard let track = manifest.tracks[trackID] else { return nil }
@@ -290,6 +343,7 @@ final class Downloads {
         } else {
             manifest.collections.append(DownloadedCollection(item: item, tracks: tracks))
         }
+        manifest.pausedLists.remove(item.id)
         failures = [:]
         paused = nil
         changed()
@@ -308,7 +362,35 @@ final class Downloads {
     /// Stops keeping a list; songs no other kept list holds are deleted.
     func remove(_ id: String) {
         manifest.collections.removeAll { $0.id == id }
+        manifest.pausedLists.remove(id)
         changed()
+    }
+
+    /// Stops reading the list's songs: those on disk stay, the rest wait until it is resumed. Songs
+    /// another list still downloads go on.
+    func pause(_ id: String) {
+        guard isKept(id), manifest.pausedLists.insert(id).inserted else { return }
+        changed()
+    }
+
+    /// Goes on with a list paused by hand, or after YouTube's bot check stopped every download.
+    func resume(_ id: String) {
+        manifest.pausedLists.remove(id)
+        paused = nil
+        changed()
+    }
+
+    /// Tries the list's skipped and failed songs again, and goes on with it if it was paused.
+    func retry(_ id: String) {
+        guard let collection = manifest.collection(id) else { return }
+        for music in collection.tracks {
+            failures[music.id] = nil
+            manifest.unavailable[music.id] = nil
+        }
+        manifest.pausedLists.remove(id)
+        paused = nil
+        save()
+        schedule()
     }
 
     /// Tries the songs that failed again, and goes on after a pause.
@@ -321,6 +403,7 @@ final class Downloads {
 
     func removeAll() {
         manifest.collections = []
+        manifest.pausedLists = []
         changed()
     }
 
@@ -339,6 +422,7 @@ final class Downloads {
     }
 
     private func changed() {
+        stopUnwanted()
         prune()
         save()
         schedule()
@@ -359,6 +443,17 @@ final class Downloads {
     }
 
     // MARK: Work
+
+    /// Stops reading songs no longer asked for, from a list paused or no longer kept. Their partial
+    /// files are deleted on the way out.
+    private func stopUnwanted() {
+        let missing = Set(manifest.missing.map(\.id))
+        for (id, worker) in workers where !missing.contains(id) {
+            worker.cancel()
+            workers[id] = nil
+            active[id] = nil
+        }
+    }
 
     /// Starts reading missing songs, as many at a time as allowed.
     private func schedule() {
@@ -386,6 +481,8 @@ final class Downloads {
                 // The list let go of it while it was on its way.
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(track.file))
             }
+        } catch where Task.isCancelled {
+            // Stopped on purpose (`stopUnwanted`): not a failure.
         } catch {
             // Every failure is noted, so the song is not asked for again at once.
             Self.log.notice("download failed: \(error.localizedDescription, privacy: .public)")
@@ -399,6 +496,8 @@ final class Downloads {
                 paused = "YouTube asked to confirm this connection is not a bot, so downloads are paused. They go on the next time you start one."
             }
         }
+        // A worker stopped on purpose was let go of already; a new one may hold its place.
+        guard !Task.isCancelled else { return }
         active[id] = nil
         workers[id] = nil
         if manifest.missing.isEmpty || workers.isEmpty { save() }

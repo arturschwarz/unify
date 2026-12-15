@@ -42,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -199,11 +200,11 @@ fun PageRow(page: Page, detail: String?, onClick: () -> Unit, menu: (@Composable
     }
 }
 
-/** The small mark by a downloaded list: filled once all its songs are on this phone. */
+/** The small mark by a downloaded list: filled once the download is finished, songs that could not be downloaded aside. */
 @Composable
 fun DownloadMark(key: String) {
     if (!Downloads.isKept(key)) return
-    val complete = Downloads.isComplete(key)
+    val complete = Downloads.isFinished(key)
     Icon(if (complete) Symbols.DownloadForOffline else Symbols.Download, if (complete) "Downloaded" else "Downloading",
         tint = Theme.palette.ink, modifier = Modifier.padding(start = 8.dp).size(18.dp))
 }
@@ -416,67 +417,46 @@ fun CircleIconButton(icon: ImageVector, label: String, size: Dp = 44.dp, enabled
     }
 }
 
-/** The playlist page's download button: keeps the list on this phone, shows how far that has got with a ring. */
+/**
+ * The playlist page's download button: keeps the list on this phone, shows how far that has got with a
+ * ring. Once kept, a tap opens the download: its progress while it runs, with pause and cancel, and once
+ * finished, the songs that could not be downloaded and why.
+ */
 @Composable
 fun DownloadButton(page: Page) {
     val key = AppModel.cacheKey(page) ?: return
     val palette = Theme.palette
-    var confirming by remember { mutableStateOf(false) }
+    var showingSheet by remember { mutableStateOf(false) }
     if (!Downloads.isKept(key)) {
         IconButton(onClick = { AppModel.download(page) }) { Icon(Symbols.Download, "Download", tint = palette.text) }
         return
     }
-    val complete = Downloads.isComplete(key)
-    Box {
-        IconButton(onClick = { confirming = true }) {
-            if (complete) {
-                Icon(Symbols.CheckCircle, "Downloaded", tint = palette.ink)
-            } else {
-                Box(contentAlignment = Alignment.Center) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        progress = { Downloads.fraction(key).toFloat() }, modifier = Modifier.size(26.dp), color = palette.ink,
-                        trackColor = palette.card, strokeWidth = 3.dp, strokeCap = StrokeCap.Round,
-                    )
-                    Icon(Symbols.ArrowDownward, "Downloading", tint = palette.ink, modifier = Modifier.size(14.dp))
+    val finished = Downloads.isFinished(key)
+    IconButton(onClick = { showingSheet = true }) {
+        if (finished) {
+            val problems = Downloads.problems(key).size
+            Box {
+                Icon(Symbols.CheckCircle, if (problems > 0) "Downloaded, $problems could not be downloaded" else "Downloaded", tint = palette.ink)
+                if (problems > 0) {
+                    // Some songs could not be downloaded: the sheet says which.
+                    Icon(Symbols.Warning, null, tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.align(Alignment.BottomEnd).offset(x = 4.dp, y = 4.dp).size(14.dp)
+                            .background(palette.background, CircleShape).padding(1.dp))
                 }
+            }
+        } else {
+            Box(contentAlignment = Alignment.Center) {
+                val stalled = !Downloads.isDownloading(key) || Downloads.isPaused(key)
+                androidx.compose.material3.CircularProgressIndicator(
+                    progress = { Downloads.fraction(key).toFloat() }, modifier = Modifier.size(26.dp).alpha(if (stalled) 0.5f else 1f),
+                    color = palette.ink, trackColor = palette.card, strokeWidth = 3.dp, strokeCap = StrokeCap.Round,
+                )
+                Icon(Symbols.ArrowDownward, if (Downloads.isPaused(key)) "Download paused" else "Downloading", tint = palette.ink,
+                    modifier = Modifier.size(14.dp))
             }
         }
     }
-    if (confirming) {
-        val progress = Downloads.progress(key)
-        val failed = Downloads.failed(key)
-        val skipped = Downloads.skipped(key)
-        AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text(AppModel.title(page)) },
-            text = {
-                Column {
-                    progress?.let { Text("${it.first} of ${it.second} songs on this phone.") }
-                    if (failed > 0) Text("$failed could not be downloaded.")
-                    if (skipped > 0) Text("$skipped have no recording to download.")
-                    Downloads.paused?.let { Text(it) }
-                    Spacer(Modifier.height(8.dp))
-                    Text("Removing the download keeps the songs in the playlist; only their copies on this phone are deleted.",
-                        color = Theme.palette.secondary, style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    AppModel.removeDownload(page)
-                    confirming = false
-                }) { Text("Remove Download", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                Row {
-                    if (failed > 0 || skipped > 0 || Downloads.paused != null) TextButton(onClick = {
-                        Downloads.retry()
-                        confirming = false
-                    }) { Text("Try Failed Songs Again") }
-                    TextButton(onClick = { confirming = false }) { Text("Close") }
-                }
-            },
-        )
-    }
+    if (showingSheet) DownloadSheet(key, AppModel.title(page), onClose = { showingSheet = false })
 }
 
 /** A message in the middle of an empty page. */

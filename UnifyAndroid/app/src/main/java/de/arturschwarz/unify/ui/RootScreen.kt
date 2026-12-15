@@ -47,6 +47,8 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -135,6 +137,15 @@ fun RootScreen() {
         }
     }
 
+    // The model's snackbars, one after another.
+    val snackbars = remember { SnackbarHostState() }
+    LaunchedEffect(AppModel.snack) {
+        val snack = AppModel.snack ?: return@LaunchedEffect
+        snackbars.currentSnackbarData?.dismiss()
+        snackbars.showSnackbar(snack.message)
+        if (AppModel.snack == snack) AppModel.snack = null
+    }
+
     // Each change of page animates there; a back gesture has already brought the transition along.
     LaunchedEffect(destination) { navigation.animateTo(destination) }
 
@@ -215,6 +226,7 @@ fun RootScreen() {
                 if (Player.current != null) {
                     MiniPlayer(Modifier.align(Alignment.BottomCenter).onSizeChanged { miniPlayerHeight = with(density) { it.height.toDp() } })
                 }
+                SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).padding(bottom = inset))
             }
         }
 

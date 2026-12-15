@@ -184,6 +184,127 @@ final class DownloadsTests: XCTestCase {
         XCTAssertEqual(downloads.failed(in: a.id), 0)
     }
 
+    func testAListFinishesWithSongsSkippedOrFailedAndSaysWhy() async throws {
+        let stub = Stub(refusing: ["ytm:track:2"])
+        let downloads = Downloads(folder: folder) { music, folder, _ in
+            if music.id == "spotify:track:gone" { throw NoRecording(title: music.title) }
+            return try stub.fetch(music, folder)
+        }
+        let a = playlist("spotify:playlist:a")
+        downloads.keep(a, tracks: [track("ytm:track:1"), track("ytm:track:2"), track("spotify:track:gone")])
+        try await settle(downloads)
+        XCTAssertTrue(downloads.isFinished(a.id), "finished though not every song is here")
+        XCTAssertFalse(downloads.isComplete(a.id))
+        let problems = downloads.problems(in: a.id)
+        XCTAssertEqual(problems.map(\.music.id), ["ytm:track:2", "spotify:track:gone"], "in list order")
+        XCTAssertEqual(problems.map(\.skipped), [false, true])
+        XCTAssertEqual(problems[0].reason, "refused")
+        XCTAssertEqual(problems[1].reason, "YouTube Music has no recording of this song.")
+
+        // Tried again, and still failing: finished again, with the same reasons.
+        downloads.retry(a.id)
+        XCTAssertFalse(downloads.isFinished(a.id), "running again")
+        try await settle(downloads)
+        XCTAssertTrue(downloads.isFinished(a.id))
+        XCTAssertEqual(downloads.problems(in: a.id).count, 2)
+        XCTAssertEqual(stub.asked.filter { $0 == "ytm:track:2" }.count, 2)
+
+        // Tried again once it works.
+        stub.allow("ytm:track:2")
+        downloads.retry(a.id)
+        try await settle(downloads)
+        XCTAssertTrue(downloads.isFinished(a.id))
+        XCTAssertEqual(downloads.problems(in: a.id).map(\.music.id), ["spotify:track:gone"])
+
+        downloads.pause(a.id)
+        XCTAssertFalse(downloads.isFinished(a.id), "a paused list is not finished")
+    }
+
+    /// Holds every song until opened, and counts the songs stopped while they wait.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private var stops = 0
+
+        var stopped: Int { lock.locked { stops } }
+        func open() { lock.locked { isOpen = true } }
+
+        func fetch(_ music: Music, _ folder: URL) async throws -> DownloadedTrack {
+            while !lock.locked({ isOpen }) {
+                do {
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                } catch {
+                    lock.locked { stops += 1 }
+                    throw error
+                }
+            }
+            return try Stub().fetch(music, folder)
+        }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTFail("the condition was not met")
+    }
+
+    func testAPausedListStopsItsSongsAndGoesOnWhenResumed() async throws {
+        let gate = Gate()
+        let downloads = Downloads(folder: folder) { music, folder, _ in try await gate.fetch(music, folder) }
+        let a = playlist("spotify:playlist:a"), b = playlist("spotify:playlist:b")
+        downloads.keep(a, tracks: [track("ytm:track:1"), track("ytm:track:2"), track("ytm:track:3")])
+        downloads.keep(b, tracks: [track("ytm:track:1")])
+        try await waitUntil { downloads.reading(in: a.id).count == 2 }
+        XCTAssertEqual(downloads.reading(in: a.id).map(\.music.id), ["ytm:track:1", "ytm:track:2"])
+
+        downloads.pause(a.id)
+        XCTAssertTrue(downloads.isPaused(a.id))
+        XCTAssertEqual(downloads.reading(in: a.id).map(\.music.id), ["ytm:track:1"], "a song another list downloads goes on")
+        try await waitUntil { gate.stopped == 1 }
+        gate.open()
+        try await settle(downloads)
+        XCTAssertEqual(downloads.progress(of: a.id)?.done, 1)
+        XCTAssertEqual(downloads.failed(in: a.id), 0, "a pause is not a failure")
+        XCTAssertEqual(files(), ["ytm_track_1.m4a"], "nothing else is fetched while paused")
+
+        // Still paused at the next launch.
+        let again = store(Stub())
+        XCTAssertTrue(again.isPaused(a.id))
+        try await settle(again)
+        XCTAssertEqual(again.progress(of: a.id)?.done, 1)
+
+        again.resume(a.id)
+        XCTAssertFalse(again.isPaused(a.id))
+        try await settle(again)
+        XCTAssertTrue(again.isComplete(a.id))
+    }
+
+    func testACancelledDownloadStopsItsSongsAndDeletesWhatItFetched() async throws {
+        let gate = Gate()
+        let downloads = Downloads(folder: folder) { music, folder, _ in
+            if music.id == "ytm:track:1" { return try Stub().fetch(music, folder) }
+            return try await gate.fetch(music, folder)
+        }
+        let a = playlist("spotify:playlist:a")
+        downloads.keep(a, tracks: [track("ytm:track:1"), track("ytm:track:2"), track("ytm:track:3")])
+        try await waitUntil { downloads.progress(of: a.id)?.done == 1 && downloads.reading(in: a.id).count == 2 }
+
+        downloads.remove(a.id)
+        XCTAssertFalse(downloads.isKept(a.id))
+        XCTAssertTrue(downloads.active.isEmpty, "its songs stop at once")
+        try await waitUntil { gate.stopped == 2 }
+        XCTAssertTrue(downloads.failures.isEmpty, "a cancel is not a failure")
+        XCTAssertEqual(files(), [], "the song it fetched is deleted")
+
+        // Downloading it again starts over, not paused.
+        gate.open()
+        downloads.keep(a, tracks: [track("ytm:track:2")])
+        try await settle(downloads)
+        XCTAssertTrue(downloads.isComplete(a.id))
+    }
+
     // MARK: Model
 
     private func model() -> AppModel {

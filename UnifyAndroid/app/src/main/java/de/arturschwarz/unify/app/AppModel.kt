@@ -104,6 +104,9 @@ sealed class Page {
 /** Something to tell the user once. */
 data class Notice(val title: String, val message: String)
 
+/** A short line shown for a moment at the bottom of the screen, which asks for nothing. Each one is new, even with the same words. */
+data class Snack(val message: String, val id: Long = System.nanoTime())
+
 @Serializable
 private data class LibrarySnapshot(val spotify: List<Music> = emptyList(), val youtubeMusic: List<Music> = emptyList(), val soundCloud: List<Music> = emptyList())
 
@@ -195,6 +198,8 @@ object AppModel {
     var localFilesToRemove: List<Music>? by mutableStateOf(null)
     var localFolderToRemove: Music? by mutableStateOf(null)
     var notice: Notice? by mutableStateOf(null)
+    /** The snackbar to show next. */
+    var snack: Snack? by mutableStateOf(null)
     /** Asks the screen to open the file chooser for CSV playlists. */
     var importingPlaylist by mutableStateOf(false)
     /** Whether the introduction covers the screen: at the first launch only. */
@@ -555,6 +560,8 @@ object AppModel {
                 val list = trackList(item)
                 local.playlist(context.id)?.let { context = it.music }
                 Downloads.keep(context, list.tracks)
+                val title = title(item)
+                snack = Snack(if (Downloads.isComplete(context.id)) "“$title” is downloaded" else "Downloading “$title”")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

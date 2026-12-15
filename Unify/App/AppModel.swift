@@ -71,6 +71,13 @@ struct Notice: Identifiable {
     let message: String
 }
 
+/// A short line shown for a moment over the page, which asks for nothing (the iPhone's toast).
+struct Toast: Identifiable, Equatable {
+    let id = UUID()
+    let message: String
+    var systemImage: String?
+}
+
 /// The accounts, the libraries they open and what each page shows.
 @MainActor
 @Observable
@@ -254,6 +261,8 @@ final class AppModel {
     /// An added folder whose removal from Unify is being confirmed.
     var localFolderToRemove: Music?
     var notice: Notice?
+    /// The toast shown now, on the iPhone.
+    var toast: Toast?
     /// Whether the introduction covers the window: at the first launch only (`OnboardingView`).
     private(set) var onboarding = false
 
@@ -629,6 +638,12 @@ final class AppModel {
             let list = try await trackList(for: item)
             if let playlist = local.playlist(context.id) { context = playlist.music }
             Downloads.shared.keep(context, tracks: list.tracks)
+            #if os(iOS)
+            let title = title(of: item)
+            toast = Downloads.shared.isComplete(context.id)
+                ? Toast(message: "“\(title)” is downloaded", systemImage: "arrow.down.circle.fill")
+                : Toast(message: "Downloading “\(title)”", systemImage: "arrow.down.circle")
+            #endif
         } catch {
             notice = Notice(title: "Download Failed", message: error.localizedDescription)
         }

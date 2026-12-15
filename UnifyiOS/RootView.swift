@@ -51,6 +51,13 @@ struct RootView: View {
             keyboardShown = false
         }
         .onChange(of: model.openings) { show(model.selection) }
+        // A toast leaves by itself after a moment; a newer one starts the wait again.
+        .task(id: model.toast?.id) {
+            guard let toast = model.toast else { return }
+            UIAccessibility.post(notification: .announcement, argument: toast.message)
+            try? await Task.sleep(for: .seconds(2.5))
+            if model.toast?.id == toast.id { model.toast = nil }
+        }
         .sheet(isPresented: Binding(get: { model.nowPlayingShown }, set: { model.setNowPlaying($0) })) {
             NowPlayingScreen()
         }
@@ -77,7 +84,13 @@ struct RootView: View {
                 .navigationDestination(for: SidebarItem.self) { PageScreen(item: $0).miniPlayerRoom(room) }
         }
         .overlay(alignment: .bottom) {
-            ZStack {
+            VStack(spacing: 10) {
+                if let toast = model.toast {
+                    ToastView(toast: toast)
+                        .id(toast.id)
+                        .onTapGesture { model.toast = nil }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 if showsMiniPlayer {
                     MiniPlayer()
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
@@ -85,6 +98,7 @@ struct RootView: View {
                 }
             }
             .animation(.easeOut(duration: 0.25), value: showsMiniPlayer)
+            .animation(.spring(duration: 0.35), value: model.toast)
         }
     }
 

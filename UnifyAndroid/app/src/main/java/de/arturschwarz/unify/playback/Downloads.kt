@@ -17,10 +17,12 @@ import de.arturschwarz.unify.youtube.MatchQuery
 import de.arturschwarz.unify.youtube.TrackMatcher
 import de.arturschwarz.unify.youtube.YouTubeFailure
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -45,12 +47,15 @@ data class DownloadManifest(
     val collections: List<DownloadedCollection> = emptyList(),
     /** Songs with no recording to download, by id with why: skipped until tried again by hand. */
     val unavailable: Map<String, String> = emptyMap(),
+    /** Lists paused by hand: their missing songs wait until they are resumed, also across launches. */
+    val pausedLists: Set<String> = emptySet(),
 ) {
     /** Every song a kept list holds, each once, in list order. Audio files on this phone are there already. */
     val wanted: List<Music> get() = collections.flatMap { it.tracks }.filter { it.kind == MusicKind.track && !it.isLocalFile }.distinctBy { it.id }
 
-    /** Songs the lists hold that are not on disk yet. */
-    val missing: List<Music> get() = wanted.filter { it.id !in tracks && it.id !in unavailable }
+    /** Songs the lists hold that are not on disk yet, but for those only paused lists hold. */
+    val missing: List<Music> get() = collections.filter { it.id !in pausedLists }.flatMap { it.tracks }
+        .filter { it.kind == MusicKind.track && !it.isLocalFile && it.id !in tracks && it.id !in unavailable }.distinctBy { it.id }
 
     /** Songs on disk that no kept list holds any more. */
     val unreferenced: List<String> get() = (tracks.keys - wanted.map { it.id }.toSet()).sorted()
@@ -224,6 +229,38 @@ object Downloads {
 
     fun isDownloading(id: String): Boolean = manifest.collection(id)?.tracks?.any { it.id in active } ?: false
 
+    /** Whether the list was paused by hand. */
+    fun isPaused(id: String): Boolean = id in manifest.pausedLists
+
+    /**
+     * Whether nothing is left to do for the list until asked again: every song is on disk, skipped (no
+     * recording to download) or failed. A paused list, or one stopped by YouTube's bot check before all
+     * its songs were tried, is not finished.
+     */
+    fun isFinished(id: String): Boolean {
+        val collection = manifest.collection(id) ?: return false
+        if (id in manifest.pausedLists) return false
+        return collection.tracks.all {
+            it.kind != MusicKind.track || it.isLocalFile || it.id in manifest.tracks || it.id in manifest.unavailable || it.id in failures
+        }
+    }
+
+    /** A song of a list that is not downloaded, and why; [skipped] when it has no recording to download, rather than having failed. */
+    data class Problem(val music: Music, val skipped: Boolean, val reason: String)
+
+    /** The list's songs that were skipped or failed, in list order, each with why. */
+    fun problems(id: String): List<Problem> = manifest.collection(id)?.tracks.orEmpty().distinctBy { it.id }.mapNotNull { music ->
+        when {
+            music.id in manifest.unavailable -> Problem(music, true, "YouTube Music has no recording of this song.")
+            music.id in failures -> Problem(music, false, failures.getValue(music.id))
+            else -> null
+        }
+    }
+
+    /** The list's songs being read now, in list order, with how far each has got. */
+    fun reading(id: String): List<Pair<Music, Double>> =
+        manifest.collection(id)?.tracks.orEmpty().distinctBy { it.id }.mapNotNull { music -> active[music.id]?.let { music to it } }
+
     /** The file a song plays from without the network, and the video its audio came from. */
     fun local(trackID: String): Pair<File, String?>? {
         load()
@@ -242,7 +279,10 @@ object Downloads {
     fun keep(item: Music, tracks: List<Music>) {
         val index = manifest.collections.indexOfFirst { it.id == item.id }
         val updated = DownloadedCollection(item, tracks)
-        manifest = manifest.copy(collections = if (index >= 0) manifest.collections.toMutableList().also { it[index] = updated } else manifest.collections + updated)
+        manifest = manifest.copy(
+            collections = if (index >= 0) manifest.collections.toMutableList().also { it[index] = updated } else manifest.collections + updated,
+            pausedLists = manifest.pausedLists - item.id,
+        )
         failures.clear()
         paused = null
         changed()
@@ -260,8 +300,33 @@ object Downloads {
 
     /** Stops keeping a list; songs no other kept list holds are deleted. */
     fun remove(id: String) {
-        manifest = manifest.copy(collections = manifest.collections.filter { it.id != id })
+        manifest = manifest.copy(collections = manifest.collections.filter { it.id != id }, pausedLists = manifest.pausedLists - id)
         changed()
+    }
+
+    /** Stops reading the list's songs: those on disk stay, the rest wait until it is resumed. Songs another list still downloads go on. */
+    fun pause(id: String) {
+        if (!isKept(id) || isPaused(id)) return
+        manifest = manifest.copy(pausedLists = manifest.pausedLists + id)
+        changed()
+    }
+
+    /** Goes on with a list paused by hand, or after YouTube's bot check stopped every download. */
+    fun resume(id: String) {
+        manifest = manifest.copy(pausedLists = manifest.pausedLists - id)
+        paused = null
+        changed()
+    }
+
+    /** Tries the list's skipped and failed songs again, and goes on with it if it was paused. */
+    fun retry(id: String) {
+        val collection = manifest.collection(id) ?: return
+        val ids = collection.tracks.map { it.id }.toSet()
+        ids.forEach { failures.remove(it) }
+        manifest = manifest.copy(unavailable = manifest.unavailable - ids, pausedLists = manifest.pausedLists - id)
+        paused = null
+        save()
+        schedule()
     }
 
     /** Tries the songs that failed again, and goes on after a pause. */
@@ -273,11 +338,12 @@ object Downloads {
     }
 
     fun removeAll() {
-        manifest = manifest.copy(collections = emptyList())
+        manifest = manifest.copy(collections = emptyList(), pausedLists = emptySet())
         changed()
     }
 
     private fun changed() {
+        stopUnwanted()
         prune()
         save()
         schedule()
@@ -298,17 +364,30 @@ object Downloads {
         AppFiles.write(DownloadManifest.serializer(), manifest, file)
     }
 
+    /** Stops reading songs no longer asked for, from a list paused or no longer kept. Their partial files are deleted on the way out. */
+    private fun stopUnwanted() {
+        val missing = manifest.missing.map { it.id }.toSet()
+        for (id in workers.keys.filter { it !in missing }) {
+            workers.remove(id)?.cancel()
+            active.remove(id)
+        }
+    }
+
     /** Starts reading missing songs, as many at a time as allowed. */
     private fun schedule() {
         if (paused != null) return
         val waiting = manifest.missing.filter { it.id !in workers && it.id !in failures }
         for (music in waiting.take(maxOf(0, CONCURRENT - workers.size))) {
-            workers[music.id] = scope.launch { run(music) }
+            // Noted before it starts, so a song read at once still finds itself among the workers.
+            val worker = scope.launch(start = CoroutineStart.LAZY) { run(music) }
+            workers[music.id] = worker
+            worker.start()
         }
     }
 
     private suspend fun run(music: Music) {
         val id = music.id
+        val worker = currentCoroutineContext()[Job]
         active[id] = 0.0
         try {
             val track = fetch(music, folder) { share -> scope.launch { if (id in active) active[id] = share } }
@@ -323,6 +402,8 @@ object Downloads {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            // Stopped on purpose (`stopUnwanted`), the read interrupted: not a failure.
+            if (worker?.isActive == false) throw CancellationException("Stopped")
             Log.i(TAG, "download failed: ${error.message}")
             if (error is NoRecording) {
                 manifest = manifest.copy(unavailable = manifest.unavailable + (id to (error.message ?: "")))
@@ -334,8 +415,11 @@ object Downloads {
                 paused = "YouTube asked to confirm this connection is not a bot, so downloads are paused. They go on the next time you start one."
             }
         } finally {
-            active.remove(id)
-            workers.remove(id)
+            // A worker stopped on purpose was let go of already; a new one may hold its place.
+            if (workers[id] === worker) {
+                active.remove(id)
+                workers.remove(id)
+            }
         }
         if (manifest.missing.isEmpty() || workers.isEmpty()) save()
         schedule()
