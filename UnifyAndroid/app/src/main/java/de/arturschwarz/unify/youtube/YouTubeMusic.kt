@@ -38,6 +38,18 @@ class YouTubeFailure(message: String, val status: String? = null) : Exception(me
 
         fun isBotCheck(reason: String): Boolean = reason.contains("not a bot", ignoreCase = true)
 
+        /**
+         * Why neither the anonymous clients nor the account could open a song. A proof-of-origin token that
+         * could not be made is said as such: it is why the account's address could not be used.
+         */
+        fun explained(failure: YouTubeFailure, accountFailure: Exception): YouTubeFailure =
+            if (accountFailure is PoTokenFailure) {
+                YouTubeFailure("YouTube gives this song’s audio only with a proof-of-origin token, and Unify could not make one: ${accountFailure.message}",
+                    failure.status)
+            } else {
+                YouTubeFailure("${failure.message} Your YouTube account could not open it either: ${accountFailure.message}", failure.status)
+            }
+
         val refused: YouTubeFailure
             get() = YouTubeFailure("YouTube is refusing playback from this connection (“confirm you’re not a bot”). Try again later or on another network.", BOT_CHECK)
     }
@@ -279,14 +291,31 @@ object YouTubeMusic {
     }
 
     private suspend fun resolveStream(videoID: String, media: YouTubeMedia, excluding: Set<String>): YouTubeStream {
-        val key = videoID + media.suffix
         // Signed in, the audio is asked anonymously first, then with the account.
+        val account = AccountAttempt()
         if (media == YouTubeMedia.Audio && YouTubeAccount.canPlay) {
-            signedInStream(videoID, excluding)?.let {
-                streams[key] = it
+            signedInStream(videoID, excluding, account)?.let {
+                streams[videoID + media.suffix] = it
                 return it
             }
         }
+        return try {
+            anonymousStream(videoID, media, excluding)
+        } catch (failure: YouTubeFailure) {
+            // Both routes failed: the reason names the account's too, which is often the one to fix.
+            val accountFailure = account.failure
+            if (excluding.isNotEmpty() || failure.status == YouTubeFailure.BOT_CHECK || accountFailure == null) throw failure
+            throw YouTubeFailure.explained(failure, accountFailure)
+        }
+    }
+
+    /** What stopped the account's route, when it was tried. */
+    private class AccountAttempt {
+        var failure: Exception? = null
+    }
+
+    private suspend fun anonymousStream(videoID: String, media: YouTubeMedia, excluding: Set<String>): YouTubeStream {
+        val key = videoID + media.suffix
         // The picture takes the route the audio took.
         if (media != YouTubeMedia.Audio && YouTubeAccount.canPlay) {
             runCatching { stream(videoID) }
@@ -446,7 +475,7 @@ object YouTubeMusic {
      * The first anonymous client's stream, or the account's. Null when neither could, for the ordinary
      * clients to try; a bot check refused by both ends here, since the others would be refused too.
      */
-    private suspend fun signedInStream(videoID: String, excluding: Set<String>): YouTubeStream? {
+    private suspend fun signedInStream(videoID: String, excluding: Set<String>, account: AccountAttempt): YouTubeStream? {
         var anonymousRefusal: YouTubeFailure? = null
         val first = YouTubeClient.all[0]
         if (first.name !in excluding && videoID !in accountTracks) {
@@ -470,6 +499,7 @@ object YouTubeMusic {
             throw cancelled
         } catch (error: Exception) {
             Log.i(TAG, "account playback failed: ${error.message}")
+            account.failure = error
             if (anonymousRefusal?.status == YouTubeFailure.BOT_CHECK) {
                 throw YouTubeFailure("${YouTubeFailure.refused.message} Your account did not help: ${error.message}", YouTubeFailure.BOT_CHECK)
             }
@@ -600,7 +630,7 @@ object YouTubeMusic {
             val playable = media.formats(response).any { it.url != null || it.signatureCipher != null }
             if (current == "OK" && playable) return response to client
             status = current.ifEmpty { "UNKNOWN" }
-            reason = if (current == "OK") "This client offers no usable format without a proof-of-origin token."
+            reason = if (current == "OK") "YouTube gave no audio address without a proof-of-origin token."
             else playability?.str("reason") ?: reason
             if (YouTubeFailure.isBotCheck(reason)) {
                 botChecks++

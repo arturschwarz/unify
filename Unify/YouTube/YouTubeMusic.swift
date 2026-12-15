@@ -12,6 +12,17 @@ struct YouTubeFailure: LocalizedError {
     /// client and identity, and more requests only prolong that.
     static let botCheck = "BOT_CHECK"
 
+    /// Why neither the anonymous clients nor the account could open a song. A proof-of-origin token that
+    /// could not be made is said as such: it is why the account's address could not be used.
+    static func explained(_ failure: YouTubeFailure, accountFailure: Error) -> YouTubeFailure {
+        if accountFailure is PoTokenFailure {
+            return YouTubeFailure(message: "YouTube gives this song’s audio only with a proof-of-origin token, and Unify could not make one: "
+                                      + accountFailure.localizedDescription, status: failure.status)
+        }
+        return YouTubeFailure(message: "\(failure.message) Your YouTube account could not open it either: \(accountFailure.localizedDescription)",
+                              status: failure.status)
+    }
+
     static func isBotCheck(reason: String) -> Bool { reason.localizedCaseInsensitiveContains("not a bot") }
 
     static var refused: YouTubeFailure {
@@ -219,13 +230,24 @@ actor YouTubeMusic {
     }
 
     private func resolveStream(_ videoID: String, media: YouTubeMedia, excluding excluded: Set<String>) async throws -> YouTubeStream {
-        let key = videoID + media.suffix
         // Signed in, the audio is asked as the Android app does: anonymously first, then with the account.
+        var accountFailure: Error?
         if media == .audio, await YouTubeAccount.shared.canPlay,
-           let signedIn = try await signedInStream(videoID, excluding: excluded) {
-            streams[key] = signedIn
+           let signedIn = try await signedInStream(videoID, excluding: excluded, accountFailure: &accountFailure) {
+            streams[videoID + media.suffix] = signedIn
             return signedIn
         }
+        do {
+            return try await anonymousStream(videoID, media: media, excluding: excluded)
+        } catch let failure as YouTubeFailure where excluded.isEmpty && failure.status != YouTubeFailure.botCheck {
+            // Both routes failed: the reason names the account's too, which is often the one to fix.
+            guard let accountFailure else { throw failure }
+            throw YouTubeFailure.explained(failure, accountFailure: accountFailure)
+        }
+    }
+
+    private func anonymousStream(_ videoID: String, media: YouTubeMedia, excluding excluded: Set<String>) async throws -> YouTubeStream {
+        let key = videoID + media.suffix
         // The picture takes the route the audio took (the Android app asks for pictures anonymously only).
         if media != .audio, await YouTubeAccount.shared.canPlay {
             _ = try? await stream(videoID)
@@ -378,7 +400,7 @@ actor YouTubeMusic {
 
     /// The first anonymous client's stream, or the account's. Nil when neither could, for the ordinary
     /// clients to try; a bot check refused by both ends here, since the others would be refused too.
-    private func signedInStream(_ videoID: String, excluding excluded: Set<String>) async throws -> YouTubeStream? {
+    private func signedInStream(_ videoID: String, excluding excluded: Set<String>, accountFailure: inout Error?) async throws -> YouTubeStream? {
         var anonymousRefusal: YouTubeFailure?
         let first = YouTubeClient.all[0]
         if !excluded.contains(first.name), !accountTracks.contains(videoID) {
@@ -398,6 +420,7 @@ actor YouTubeMusic {
             return stream
         } catch {
             Self.log.notice("account playback failed: \(error.localizedDescription, privacy: .public)")
+            accountFailure = error
             if anonymousRefusal?.status == YouTubeFailure.botCheck {
                 throw YouTubeFailure(message: "\(YouTubeFailure.refused.message) Your account did not help: \(error.localizedDescription)",
                                      status: YouTubeFailure.botCheck)
@@ -539,7 +562,7 @@ actor YouTubeMusic {
             let playable = media.formats(response).contains { $0.url != nil || $0.signatureCipher != nil }
             if current == "OK" && playable { return (response, client) }
             status = current.isEmpty ? "UNKNOWN" : current
-            reason = current == "OK" ? "This client offers no usable format without a proof-of-origin token."
+            reason = current == "OK" ? "YouTube gave no audio address without a proof-of-origin token."
                 : playability?.string("reason") ?? reason
             if YouTubeFailure.isBotCheck(reason: reason) {
                 botChecks += 1

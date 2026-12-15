@@ -39,7 +39,7 @@ enum PlaybackSource {
         }
         if music.id.hasPrefix("spotify:track:") {
             let query = MatchQuery(key: music.id, title: music.title, artists: music.subtitle, durationMs: music.durationMs, album: music.album)
-            guard let videoID = await TrackMatcher.resolve(query) else {
+            guard let videoID = try await TrackMatcher.resolve(query) else {
                 throw YouTubeFailure(message: "No YouTube Music recording matches “\(music.title)”.")
             }
             return try await youtube(videoID)

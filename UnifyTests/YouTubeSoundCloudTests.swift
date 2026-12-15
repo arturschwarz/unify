@@ -25,6 +25,15 @@ final class YouTubeSoundCloudTests: XCTestCase {
         XCTAssertEqual(YouTubeFailure.refused.status, YouTubeFailure.botCheck)
     }
 
+    func testAFailedStreamNamesWhyTheAccountCouldNotHelp() {
+        let anonymous = YouTubeFailure(message: "YouTube gave no audio address without a proof-of-origin token.", status: "OK")
+        let token = YouTubeFailure.explained(anonymous, accountFailure: PoTokenFailure(message: "The token page did not answer."))
+        XCTAssertEqual(token.message, "YouTube gives this song’s audio only with a proof-of-origin token, and Unify could not make one: The token page did not answer.")
+        XCTAssertEqual(token.status, "OK")
+        let other = YouTubeFailure.explained(anonymous, accountFailure: YouTubeFailure(message: "Video unavailable."))
+        XCTAssertEqual(other.message, "YouTube gave no audio address without a proof-of-origin token. Your YouTube account could not open it either: Video unavailable.")
+    }
+
     func testTrackRowReadsArtistAndDuration() throws {
         let answer: JSONObject = ["contents": [row(title: "Get Lucky", videoID: "abc123", columns: [["Song", " • ", "Daft Punk", " • ", "6:09"]])]]
         let tracks = YouTubeParsing.trackRows(answer)

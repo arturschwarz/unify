@@ -4,10 +4,12 @@ package de.arturschwarz.unify.youtube
 import android.annotation.SuppressLint
 import android.util.Base64
 import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -108,30 +110,26 @@ class PoTokenPage private constructor(private val webView: WebView) {
         }
 
         @JavascriptInterface
-        fun fail(id: Int, message: String?) {
+        fun fail(id: Int, message: String?, stack: String?) {
+            // Where in the page it broke, for the log: the message alone rarely says.
+            Log.i(TAG, "token page: call $id failed: $message\n${stack.orEmpty().take(1500)}")
             calls.remove(id)?.completeExceptionally(PoTokenFailure(message ?: "The token page failed."))
         }
     }
 
-    /** Runs [body] as an async function in the page with [arguments] as its variables, giving up after 20 seconds. */
-    private suspend fun call(body: String, arguments: JSONObject = JSONObject()): String? {
+    /** Runs [body] as an async function in the page with [arguments] as its variables, giving up after 20 seconds; [step] names it in the log. */
+    private suspend fun call(step: String, body: String, arguments: JSONObject = JSONObject()): String? {
         val id = counter.incrementAndGet()
+        val started = System.currentTimeMillis()
         val result = CompletableDeferred<String?>()
         calls[id] = result
-        val declarations = arguments.keys().asSequence().joinToString("\n") { "const $it = ${JSONObject.wrap(arguments.get(it))};" }
-        val script = """
-            (async function() {
-                $declarations
-                $body
-            })().then(function(r) { UnifyBridge.done($id, JSON.stringify(r === undefined ? null : r)); },
-                      function(e) { UnifyBridge.fail($id, String((e && e.message) || e)); });
-            true;
-        """.trimIndent()
+        val script = script(id, body, arguments)
         withContext(Dispatchers.Main) { webView.evaluateJavascript(script, null) }
         return try {
-            withTimeout(20_000) { result.await() }
+            withTimeout(20_000) { result.await() }.also { Log.i(TAG, "token page: $step took ${System.currentTimeMillis() - started} ms") }
         } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
             calls.remove(id)
+            Log.i(TAG, "token page: $step (call $id) did not answer in 20 s")
             throw PoTokenFailure("The token page did not answer.")
         }
     }
@@ -145,7 +143,8 @@ class PoTokenPage private constructor(private val webView: WebView) {
     /** Runs YouTube's challenge and keeps the integrity token, which tokens are minted from. */
     private suspend fun attest(service: Service) {
         val challenge = PoTokenMessages.challenge(service("Create", listOf(REQUEST_KEY)))
-        val response = call("""
+        Log.i(TAG, "token page: challenge for ${challenge.globalName}, interpreter ${challenge.interpreter.length} characters")
+        val response = call("BotGuard challenge", """
             const result = await runBotGuard({
                 interpreterJavascript: { privateDoNotAccessOrElseSafeScriptWrappedValue: interpreter },
                 program: program, globalName: globalName });
@@ -157,7 +156,7 @@ class PoTokenPage private constructor(private val webView: WebView) {
         val (token, lifetime) = PoTokenMessages.integrity(service("GenerateIT", listOf(REQUEST_KEY, botguard)))
         val numbers = JSONArray()
         token.forEach { numbers.put(it.toInt() and 0xff) }
-        call("await createPoTokenMinter(window.webPoSignalOutput, new Uint8Array(token)); return true;", JSONObject().put("token", numbers))
+        call("token minter", "await createPoTokenMinter(window.webPoSignalOutput, new Uint8Array(token)); return true;", JSONObject().put("token", numbers))
         // Ten minutes of margin.
         expires = System.currentTimeMillis() + ((lifetime - 600) * 1000).toLong()
     }
@@ -166,7 +165,7 @@ class PoTokenPage private constructor(private val webView: WebView) {
     suspend fun mint(identifier: String): String {
         val numbers = JSONArray()
         identifier.toByteArray().forEach { numbers.put(it.toInt() and 0xff) }
-        val result = call("return Array.from(await obtainPoToken(new Uint8Array(identifier)));", JSONObject().put("identifier", numbers))
+        val result = call("mint", "return Array.from(await obtainPoToken(new Uint8Array(identifier)));", JSONObject().put("identifier", numbers))
         val array = result?.let { runCatching { JSONArray(it) }.getOrNull() }
         if (array == null || array.length() == 0) throw PoTokenFailure("No token was minted.")
         return PoTokenMessages.token(ByteArray(array.length()) { array.getInt(it).toByte() })
@@ -205,6 +204,25 @@ class PoTokenPage private constructor(private val webView: WebView) {
         private const val ATTESTATION_KEY = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"
         private const val PROFILE = "unify.potoken"
 
+        /**
+         * The page script for call [id]: [body] as an async function with [arguments] as its constants,
+         * reporting back through the bridge. The arguments go in as one JSON object literal, so strings are
+         * quoted: written raw, the BotGuard interpreter (which starts with a comment) and its global name
+         * became code, and no token could be made.
+         */
+        fun script(id: Int, body: String, arguments: JSONObject): String {
+            val names = arguments.keys().asSequence().toList()
+            val declarations = if (names.isEmpty()) "" else "const { ${names.joinToString(", ")} } = $arguments;"
+            return """
+                (async function() {
+                    $declarations
+                    $body
+                })().then(function(r) { UnifyBridge.done($id, JSON.stringify(r === undefined ? null : r)); },
+                          function(e) { UnifyBridge.fail($id, String((e && e.message) || e), String((e && e.stack) || '')); });
+                true;
+            """.trimIndent()
+        }
+
         /** The page's own browser identity: desktop Chrome at the version of this phone's web view. */
         val userAgent: String by lazy {
             val engine = runCatching { WebSettings.getDefaultUserAgent(Unify.context) }.getOrNull()?.firstMatch("Chrome/([\\d.]+)")?.get(1) ?: "131.0.0.0"
@@ -233,6 +251,15 @@ class PoTokenPage private constructor(private val webView: WebView) {
             view.settings.userAgentString = userAgent
             val page = PoTokenPage(view)
             view.addJavascriptInterface(page.Bridge(), "UnifyBridge")
+            // The page's own script errors, for the log: the signed-in page runs all of YouTube Music.
+            view.webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                    if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        Log.i(TAG, "token page console: ${message.message().take(500)} (${message.sourceId().substringBefore('?').takeLast(80)}:${message.lineNumber()})")
+                    }
+                    return true
+                }
+            }
             view to page
         }
 
@@ -280,7 +307,9 @@ class PoTokenPage private constructor(private val webView: WebView) {
                 view.loadUrl("https://music.youtube.com/")
             }
             try {
+                val started = System.currentTimeMillis()
                 page.waitForSite()
+                Log.i(TAG, "token page: YouTube Music loaded in ${System.currentTimeMillis() - started} ms")
                 val helpers = html.substringAfter("<script>").substringBefore("</script>")
                 page.evaluate("$helpers\nwindow.runBotGuard = runBotGuard; window.createPoTokenMinter = createPoTokenMinter; window.obtainPoToken = obtainPoToken; true;")
                 page.attest(youtube)
@@ -336,7 +365,18 @@ object PoTokens {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     /** Tokens for [videoID] and [visitor]; with the account's [cookie], minted on the signed-in page. */
-    suspend fun pair(videoID: String, visitor: String, cookie: String? = null): Pair {
+    suspend fun pair(videoID: String, visitor: String, cookie: String? = null): Pair = try {
+        mintPair(videoID, visitor, cookie)
+    } catch (failure: PoTokenFailure) {
+        throw failure
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        // Whatever stops the tokens is a PoTokenFailure, so a reason can say that no token could be made.
+        throw PoTokenFailure(error.message ?: "No token could be made.")
+    }
+
+    private suspend fun mintPair(videoID: String, visitor: String, cookie: String?): Pair {
         val (page, session, fresh) = ready(visitor, cookie)
         return try {
             Pair(page.mint(videoID), session)

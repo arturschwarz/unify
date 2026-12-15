@@ -260,7 +260,22 @@ final class PoTokens {
     }
 
     /// Tokens for [videoID] and [visitor]; with the account's [cookie], minted on the signed-in page.
+    /// Whatever stops them is a `PoTokenFailure`, so a reason can say that no token could be made.
     func pair(videoID: String, visitor: String, cookie: String? = nil) async throws -> Pair {
+        do {
+            return try await mintPair(videoID: videoID, visitor: visitor, cookie: cookie)
+        } catch let failure as PoTokenFailure {
+            throw failure
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // A script error in the page: its own message, not WebKit's "A JavaScript exception occurred".
+            let message = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+            throw PoTokenFailure(message: message)
+        }
+    }
+
+    private func mintPair(videoID: String, visitor: String, cookie: String?) async throws -> Pair {
         let (page, session, fresh) = try await ready(visitor, cookie: cookie)
         do {
             return Pair(video: try await page.mint(videoID), session: session)

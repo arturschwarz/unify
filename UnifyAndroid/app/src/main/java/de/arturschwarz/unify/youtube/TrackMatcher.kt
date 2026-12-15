@@ -6,6 +6,7 @@ import de.arturschwarz.unify.core.Unify
 import de.arturschwarz.unify.core.YouTubeIDs
 import de.arturschwarz.unify.core.folded
 import de.arturschwarz.unify.core.replacing
+import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -45,22 +46,42 @@ object TrackMatcher {
         if (Unify.isStarted) preferences.edit().remove(key).apply()
     }
 
-    /** Searches the songs shelf, then the videos shelf when no song is a confident match. */
+    /**
+     * Searches the songs shelf, then the videos shelf when no song is a confident match. Null when the
+     * searches worked and found nothing that matches; a search that failed throws instead, since it says
+     * nothing about whether a recording exists (the song is tried again rather than skipped).
+     */
     suspend fun resolve(query: MatchQuery): String? {
         known(query.key)?.let { return it }
         val primaryArtist = query.artists.split(",").firstOrNull()?.trim() ?: ""
         val text = "${coreTitle(query.title)} $primaryArtist".trim()
-        val songs = runCatching { YouTubeMusic.searchSongs(text) }.getOrDefault(emptyList())
+        val songs = try {
+            YouTubeMusic.searchSongs(text)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw searchFailure(error)
+        }
         var chosen = bestMatch(query, songs, emptyList())
         if (chosen == null || chosen.second < CONFIDENT) {
-            val videos = runCatching { YouTubeMusic.searchVideos(text) }.getOrDefault(emptyList())
-            chosen = bestMatch(query, songs, videos)
+            try {
+                chosen = bestMatch(query, songs, YouTubeMusic.searchVideos(text))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // A song found already will do; without one, nothing is known.
+                if (chosen == null) throw searchFailure(error)
+            }
         }
         val music = chosen?.first?.takeIf { it.id.startsWith(YouTubeIDs.TRACK) } ?: return null
         val videoID = music.id.removePrefix(YouTubeIDs.TRACK)
         remember(query.key, videoID)
         return videoID
     }
+
+    /** Why no match could be looked for, keeping YouTube's status (a bot check pauses downloads). */
+    private fun searchFailure(error: Exception): YouTubeFailure =
+        YouTubeFailure("YouTube Music could not be searched for this song: ${error.message}", (error as? YouTubeFailure)?.status)
 
     /** The candidate with the highest score, if it reaches the accepted score. Songs get a small advantage. */
     fun bestMatch(query: MatchQuery, songs: List<Music>, videos: List<Music>): Pair<Music, Double>? =

@@ -17,6 +17,9 @@ import de.arturschwarz.unify.core.TrackSearch
 import de.arturschwarz.unify.core.formatDuration
 import de.arturschwarz.unify.core.playlistCover
 import de.arturschwarz.unify.core.proto
+import de.arturschwarz.unify.core.JsonFormat
+import de.arturschwarz.unify.playback.DownloadManifest
+import de.arturschwarz.unify.playback.DownloadedCollection
 import de.arturschwarz.unify.playback.HlsMediaPlaylist
 import de.arturschwarz.unify.playback.QueueShuffle
 import de.arturschwarz.unify.playback.RepeatMode
@@ -28,8 +31,11 @@ import de.arturschwarz.unify.spotify.SpotifyGoogle
 import de.arturschwarz.unify.spotify.SpotifyIDs
 import de.arturschwarz.unify.spotify.SpotifyPlaylistChanges
 import de.arturschwarz.unify.youtube.MatchQuery
+import de.arturschwarz.unify.youtube.PoTokenFailure
+import de.arturschwarz.unify.youtube.PoTokenPage
 import de.arturschwarz.unify.youtube.ScrambledAddress
 import de.arturschwarz.unify.youtube.TrackMatcher
+import de.arturschwarz.unify.youtube.YouTubeFailure
 import de.arturschwarz.unify.youtube.YouTubeFormat
 import de.arturschwarz.unify.youtube.YouTubeParsing
 import de.arturschwarz.unify.youtube.YouTubeSolver
@@ -242,6 +248,32 @@ class SpotifyTest {
 
 class YouTubeTest {
     @Test
+    fun theTokenPageGetsItsArgumentsAsQuotedValues() {
+        // BotGuard's interpreter starts with a comment, and its global name looks like a variable: both must stay strings.
+        val arguments = JSONObject().put("interpreter", "//# sourceMappingURL=x\nvar a = \"b\";").put("globalName", "TtYJZtQMZqKlne3GR7G5")
+            .put("token", org.json.JSONArray(listOf(1, 2)))
+        val script = PoTokenPage.script(7, "return globalName;", arguments)
+        val declaration = script.lines().map { it.trim() }.first { it.startsWith("const ") }
+        assertTrue(declaration.startsWith("const { "))
+        val literal = JSONObject(declaration.substringAfter("} = ").removeSuffix(";"))
+        assertEquals("//# sourceMappingURL=x\nvar a = \"b\";", literal.getString("interpreter"))
+        assertEquals("TtYJZtQMZqKlne3GR7G5", literal.getString("globalName"))
+        assertEquals(2, literal.getJSONArray("token").length())
+        assertFalse("nothing of the interpreter is written as code", script.lines().any { it.trim().startsWith("var a") })
+        assertTrue(script.contains("UnifyBridge.done(7,"))
+    }
+
+    @Test
+    fun aFailedStreamNamesWhyTheAccountCouldNotHelp() {
+        val anonymous = YouTubeFailure("YouTube gave no audio address without a proof-of-origin token.", "OK")
+        val token = YouTubeFailure.explained(anonymous, PoTokenFailure("The token page did not answer."))
+        assertEquals("YouTube gives this song’s audio only with a proof-of-origin token, and Unify could not make one: The token page did not answer.", token.message)
+        assertEquals("OK", token.status)
+        val other = YouTubeFailure.explained(anonymous, YouTubeFailure("Video unavailable."))
+        assertEquals("YouTube gave no audio address without a proof-of-origin token. Your YouTube account could not open it either: Video unavailable.", other.message)
+    }
+
+    @Test
     fun theBestMatchIsTheOriginal() {
         val query = MatchQuery("k", "Blinding Lights", "The Weeknd", 200_000)
         val original = track("ytm:track:1", "Blinding Lights", "The Weeknd", ms = 201_000)
@@ -367,6 +399,29 @@ class PlaybackTest {
         assertEquals("https://cdn.example/a/init.mp4", playlist.initialization?.url)
         assertEquals(0L..99L, playlist.initialization?.range)
         assertEquals(listOf(100L..299L, 300L..599L), playlist.segments.map { it.range })
+    }
+
+    @Test
+    fun aPausedListWaitsUnlessAnotherListHoldsTheSong() {
+        val a = Music("spotify:playlist:a", "A", "", MusicKind.playlist)
+        val b = Music("spotify:playlist:b", "B", "", MusicKind.playlist)
+        val manifest = DownloadManifest(
+            collections = listOf(
+                DownloadedCollection(a, listOf(track("ytm:track:1"), track("ytm:track:2"))),
+                DownloadedCollection(b, listOf(track("ytm:track:2"), track("ytm:track:3"))),
+            ),
+            pausedLists = setOf(a.id),
+        )
+        assertEquals(listOf("ytm:track:2", "ytm:track:3"), manifest.missing.map { it.id })
+        // Its songs on disk are still wanted: pausing deletes nothing.
+        assertEquals(listOf("ytm:track:1", "ytm:track:2", "ytm:track:3"), manifest.wanted.map { it.id })
+        assertEquals(0 to 2, manifest.progress(a.id))
+    }
+
+    @Test
+    fun aManifestKeptBeforePausingReadsWithNoListPaused() {
+        val manifest = JsonFormat.decodeFromString(DownloadManifest.serializer(), """{"tracks":{},"collections":[]}""")
+        assertTrue(manifest.pausedLists.isEmpty())
     }
 }
 

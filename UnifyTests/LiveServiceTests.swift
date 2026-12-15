@@ -20,7 +20,7 @@ final class LiveServiceTests: XCTestCase {
         let query = MatchQuery(key: key, title: "Get Lucky (feat. Pharrell Williams and Nile Rodgers)",
                                artists: "Daft Punk, Pharrell Williams, Nile Rodgers", durationMs: 369_626, album: "Random Access Memories")
         defer { TrackMatcher.forget(key) }
-        let videoID = await TrackMatcher.resolve(query)
+        let videoID = try await TrackMatcher.resolve(query)
         XCTAssertNotNil(videoID)
         print("live: match", videoID ?? "none")
     }

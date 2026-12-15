@@ -41,16 +41,27 @@ enum TrackMatcher {
         UserDefaults.standard.set(store, forKey: storeKey)
     }
 
-    /// Searches the songs shelf, then the videos shelf when no song is a confident match.
-    static func resolve(_ query: MatchQuery) async -> String? {
+    /// Searches the songs shelf, then the videos shelf when no song is a confident match. Nil when the
+    /// searches worked and found nothing that matches; a search that failed throws instead, since it
+    /// says nothing about whether a recording exists (the song is tried again rather than skipped).
+    static func resolve(_ query: MatchQuery) async throws -> String? {
         if let videoID = known(query.key) { return videoID }
         let primaryArtist = query.artists.split(separator: ",").first.map { $0.trimmed } ?? ""
         let text = "\(coreTitle(query.title)) \(primaryArtist)".trimmed
-        let songs = (try? await YouTubeMusic.shared.searchSongs(text)) ?? []
+        let songs: [Music]
+        do {
+            songs = try await YouTubeMusic.shared.searchSongs(text)
+        } catch {
+            throw searchFailure(error)
+        }
         var chosen = bestMatch(query, songs: songs, videos: [])
         if chosen == nil || chosen!.score < confident {
-            let videos = (try? await YouTubeMusic.shared.searchVideos(text)) ?? []
-            chosen = bestMatch(query, songs: songs, videos: videos)
+            do {
+                chosen = bestMatch(query, songs: songs, videos: try await YouTubeMusic.shared.searchVideos(text))
+            } catch {
+                // A song found already will do; without one, nothing is known.
+                if chosen == nil { throw searchFailure(error) }
+            }
         }
         guard let music = chosen?.music, music.id.hasPrefix(YouTubeIDs.track) else { return nil }
         let videoID = String(music.id.dropFirst(YouTubeIDs.track.count))
@@ -59,6 +70,13 @@ enum TrackMatcher {
     }
 
     /// The candidate with the highest score, if it reaches the accepted score. Songs get a small advantage.
+    /// Why no match could be looked for, keeping YouTube's status (a bot check pauses downloads).
+    private static func searchFailure(_ error: Error) -> Error {
+        if error is CancellationError { return error }
+        return YouTubeFailure(message: "YouTube Music could not be searched for this song: \(error.localizedDescription)",
+                              status: (error as? YouTubeFailure)?.status)
+    }
+
     static func bestMatch(_ query: MatchQuery, songs: [Music], videos: [Music]) -> (music: Music, score: Double)? {
         (songs.map { ($0, score(query, $0) + songBonus) } + videos.map { ($0, score(query, $0)) })
             .filter { $0.1 >= accepted }
