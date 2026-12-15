@@ -5,18 +5,20 @@
 <h1 align="center">Unify</h1>
 
 <p align="center">
-  <strong>All your music. One app. On your Mac and your iPhone.</strong>
+  <strong>All your music. One app. On your Mac, your iPhone and your Android phone.</strong>
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/arturschwarz/unify/releases/latest">Download Unify for Mac</a></strong> · macOS 15 Sequoia or later
   <br>
   <strong><a href="#on-your-iphone">Unify for iPhone</a></strong> · iOS 18 or later, with CarPlay
+  <br>
+  <strong><a href="https://github.com/arturschwarz/unify/releases/latest">Download Unify for Android</a></strong> · Android 10 or later, with Android Auto
 </p>
 
 Your playlists live on Spotify. Your favourite remixes are on SoundCloud. That one live version only
-exists on YouTube Music. Unify brings them together in one fast, native player for macOS and iOS, so
-you can stop switching apps and just press play.
+exists on YouTube Music. Unify brings them together in one fast, native player for macOS, iOS and
+Android, so you can stop switching apps and just press play.
 
 ![Unify's Home page, with playlists from Spotify, YouTube Music and SoundCloud side by side](docs/screenshots/home.png)
 
@@ -61,6 +63,39 @@ and a tap on it opens the large player.
   the familiar Now Playing screen with Up Next, shuffle and repeat.
 - **Your own songs.** Add songs and folders from the Files app. They play without a connection.
 - **Music videos** play in the large player, or full screen with the iPhone turned sideways.
+
+## Unify on Android
+
+The same library, search, Home page, downloads, equalizer and music videos on your Android phone,
+designed with Material 3. Home and Library sit in tabs, search is a tap away at the top of Home,
+the song playing floats in a mini player above the tabs, and a tap on it opens the large player.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/android-home.png" alt="Home on Android, with playlists from every service"></td>
+    <td><img src="docs/screenshots/android-library.png" alt="The Library on Android"></td>
+    <td><img src="docs/screenshots/android-playlist.png" alt="A playlist on Android"></td>
+    <td><img src="docs/screenshots/android-search.png" alt="Searching every service at once on Android, with artists and songs"></td>
+    <td><img src="docs/screenshots/android-now-playing.png" alt="The large player on Android"></td>
+  </tr>
+  <tr>
+    <td align="center">Home</td>
+    <td align="center">Library</td>
+    <td align="center">Playlist</td>
+    <td align="center">Search</td>
+    <td align="center">Now Playing</td>
+  </tr>
+</table>
+
+- **Keeps playing in your pocket.** Music goes on with the screen off, with the controls in the
+  notification and on the lock screen.
+- **Plays where you want it.** Switch to headphones, a speaker or a Cast device right from the player.
+- **Android Auto.** In the car, Unify shows your Home and Library, plays any playlist or song, and
+  searches your music.
+- **Your own songs.** Add songs or whole folders from your phone. They play without a connection.
+- **Music videos** play in the large player, or full screen with the phone turned sideways.
+- **Feels at home.** Material 3 throughout, with predictive back: swipe back slowly to peek at the
+  page you came from. Drag the seek bar and the phone ticks gently as the song goes by.
 
 ## Features
 
@@ -138,18 +173,20 @@ and a tap on it opens the large player.
 
 ![Unify's Home page in light mode](docs/screenshots/home-light.png)
 
-Most of these features work on the iPhone too. The menu bar mini player, opening at login, the
-built-in updates, column sorting and keyboard shortcuts are the Mac's.
+Most of these features work on the iPhone and on Android too. The menu bar mini player, opening at
+login, column sorting and keyboard shortcuts are the Mac's, and the built-in updates are the Mac's
+and Android's.
 
 ## Private by design
 
-Unify runs entirely on your Mac or iPhone. Your listening history and your own playlists are kept
-on your device, never uploaded anywhere. Your sign-ins are stored safely in the keychain. See
+Unify runs entirely on your Mac, iPhone or Android phone. Your listening history and your own
+playlists are kept on your device, never uploaded anywhere. Your sign-ins are stored safely in the
+keychain, or on Android encrypted with a key that never leaves the phone's keystore. See
 [PRIVACY.md](PRIVACY.md) for the details.
 
 ## Requirements
 
-- **macOS 15 Sequoia or later**, or **iOS 18 or later** on an iPhone
+- **macOS 15 Sequoia or later**, **iOS 18 or later** on an iPhone, or **Android 10 or later**
 - An internet connection for streaming (downloaded playlists and your own files play offline)
 - Optional: a Spotify, YouTube Music or SoundCloud account to bring your library along. Search and
   playback also work without one.
@@ -205,17 +242,56 @@ Songs you add from the Files app are copied into Unify's own folder, which you f
 holds Apple's CarPlay audio permission, which Apple grants on request. A copy signed with an
 ordinary account plays on your iPhone as usual but doesn't appear on the car's screen.
 
+### On your Android phone
+
+Unify for Android isn't in the Play Store: you install it from the APK file that comes with each
+release.
+
+1. **Download** `Unify-<version>.apk` on your phone from the
+   [latest release](https://github.com/arturschwarz/unify/releases/latest).
+2. **Open the file** from the download notification or the **Files** app. The first time, Android
+   asks whether your browser or Files may install apps: allow it, go back and open the file again.
+   If Play Protect says it doesn't know the app, choose to install it anyway.
+3. **Open Unify** and sign in to the services you use, in the introduction or later in
+   **Settings › Accounts**.
+
+**Updating:** Unify updates itself. When a new version is out, your profile picture on Home gets a
+green ring and an arrow, and the top of **Settings** tells you what's new: tap **Download**, then
+**Restart**. The first time, Android asks whether Unify may install apps: allow it, go back and tap
+**Restart** again. Your playlists, history and settings stay where they are. You can also download
+the new APK and open it, as above.
+
+#### Building it yourself
+
+To build Unify for Android from source, you need [Android Studio](https://developer.android.com/studio),
+which brings the Android SDK and the Java runtime the build uses. Turn on **USB debugging** on the
+phone (**Settings › About phone**, tap **Build number** seven times, then **Settings › System ›
+Developer options**), connect it, allow the computer when it asks, and run in the `unify` folder:
+
+```sh
+cd UnifyAndroid
+./gradlew :app:installRelease
+```
+
+Or open the `UnifyAndroid` folder in Android Studio, choose your phone and click **Run**.
+
+A copy you build yourself is signed with your own key, and Android only installs an update signed
+with the same key as the copy on the phone. To switch between a released copy and your own, remove
+Unify first, which also removes its playlists, history and sign-ins on the phone: export your
+playlists as CSV beforehand to bring them along.
+
 ## Credits
 
-Unify is a Mac and iPhone port of **[Melo](https://github.com/aarush-io/melo)**, the Android music
-app created by **Aarush Sagar** ([@aarush-io](https://github.com/aarush-io)) and the Melo
+Unify began as a Mac and iPhone port of **[Melo](https://github.com/aarush-io/melo)**, the Android
+music app created by **Aarush Sagar** ([@aarush-io](https://github.com/aarush-io)) and the Melo
 contributors.
 
 Melo did the hard work: the idea of one player for all your music services, the design of how it all
 fits together, and the work of figuring out how each service can be reached. Unify carries Melo's
 logic over from Kotlin for Android to Swift for macOS and iOS, with an interface of its own and
-features built for the Mac and the iPhone. All credit for the original app goes to Melo's authors.
-If you have an Android phone, go give Melo a try, and a star.
+features built for the Mac and the iPhone. Unify for Android brings that interface and those features
+back to Android. All credit for the original app goes to Melo's authors. If you have an Android
+phone, go give Melo a try, and a star.
 
 ## Disclaimer and legal
 
@@ -223,8 +299,8 @@ Unify is an independent, community-built player. It is not affiliated with, endo
 connected to Spotify, Google, YouTube, SoundCloud or any of their parent companies.
 
 - **No music is hosted.** Unify has no servers holding music. It plays the files on your device and
-  streams from YouTube Music and SoundCloud, which your Mac or iPhone reaches directly, with your own
-  account if you sign in.
+  streams from YouTube Music and SoundCloud, which your Mac, iPhone or Android phone reaches
+  directly, with your own account if you sign in.
 - **Spotify is metadata only.** Unify reads your Spotify library, playlists and recommendations, and
   adds songs to your own playlists when you ask it to. It never streams audio from Spotify; every
   Spotify track plays from its YouTube Music match.
