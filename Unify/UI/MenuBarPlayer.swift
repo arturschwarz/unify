@@ -8,6 +8,7 @@ struct MenuBarPlayer: View {
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
 
     private var showsVideo: Bool {
         let video = model.video
@@ -75,7 +76,8 @@ struct MenuBarPlayer: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private func openApp() {
-        // The panel closes itself once Unify's window takes the focus.
+        // Out of the way of the window it brings forward: the panel does not close on its own.
+        dismiss()
         MenuBarMode.showInDock()
         openWindow(id: MenuBarMode.mainWindow)
         NSApp.activate()
