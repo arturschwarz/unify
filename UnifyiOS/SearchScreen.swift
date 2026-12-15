@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Searches the files on this iPhone and the chosen services as the query is typed.
+/// Searches the files on this iPhone and the chosen services as the query is typed. Choosing the
+/// Search tab puts the cursor in the search field with the keyboard up.
 struct SearchScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
@@ -9,6 +10,11 @@ struct SearchScreen: View {
     @State private var searching = false
     @State private var handledSubmissions = 0
     @State private var searchedScope: Scope = .all
+    /// Changes each time the Search tab is chosen.
+    var activation = 0
+    /// The last activation that focused the field: returning from a page opened here does not.
+    @State private var handledActivation = 0
+    @FocusState private var fieldFocused: Bool
 
     enum Scope: String, CaseIterable, Identifiable {
         case all = "All", spotify = "Spotify", youtube = "YouTube", soundCloud = "SoundCloud", files = "Files"
@@ -27,7 +33,11 @@ struct SearchScreen: View {
     private struct Outcome {
         let query: String
         let tracks: [Music]
+        /// The artists found, whose pages open from the row above the songs.
+        let artists: [Music]
         let errors: [String]
+
+        var isEmpty: Bool { tracks.isEmpty && artists.isEmpty }
     }
 
     /// Changing any part starts a new search and cancels the one under way.
@@ -51,7 +61,13 @@ struct SearchScreen: View {
             .searchScopes($scope, activation: .onSearchPresentation) {
                 ForEach(Scope.allCases) { Text($0.rawValue).tag($0) }
             }
+            .searchFocused($fieldFocused)
             .onSubmit(of: .search) { model.searchSubmissions += 1 }
+            .task(id: activation) {
+                guard activation != handledActivation else { return }
+                handledActivation = activation
+                fieldFocused = true
+            }
             .task(id: request) { await search(request) }
     }
 
@@ -65,10 +81,19 @@ struct SearchScreen: View {
             } actions: {
                 Button("Sign In") { model.open(.accounts) }
             }
-        } else if let outcome, !outcome.tracks.isEmpty {
+        } else if let outcome, !outcome.isEmpty {
             List {
                 ForEach(outcome.errors, id: \.self) { error in
                     Label(error, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.secondary)
+                }
+                if !outcome.artists.isEmpty {
+                    Shelf(title: "Artists", items: outcome.artists, size: 96)
+                        .padding(.vertical, 8)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                    if !outcome.tracks.isEmpty {
+                        Text("Songs").font(.title3.bold()).listRowSeparator(.hidden, edges: .top)
+                    }
                 }
                 ForEach(Array(outcome.tracks.enumerated()), id: \.offset) { index, music in
                     TrackRow(music: music)
@@ -120,7 +145,7 @@ struct SearchScreen: View {
         searching = true
         let found = await model.search(request.text, in: request.scope.sources)
         guard !Task.isCancelled else { return }
-        outcome = Outcome(query: request.text, tracks: interleave(found.tracks), errors: found.errors)
+        outcome = Outcome(query: request.text, tracks: interleave(found.tracks), artists: found.artists, errors: found.errors)
         searching = false
     }
 

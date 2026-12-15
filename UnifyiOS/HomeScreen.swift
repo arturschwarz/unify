@@ -17,7 +17,7 @@ struct HomeScreen: View {
             }
             .padding(.vertical, 12)
         }
-        .navigationTitle(HomePicks.greeting(hour: Calendar.current.component(.hour, from: Date())))
+        .navigationTitle("Home")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(value: SidebarItem.settings) {

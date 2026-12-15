@@ -214,6 +214,17 @@ struct PlaybackScrubber: View {
     }
 
     var body: some View {
+        #if os(iOS)
+        // A touch anywhere on the bar moves the song there; the handle follows a drag.
+        let slider = SeekBar(value: shown, duration: max(player.duration, 1), enabled: player.current != nil) { value in
+            editing = true
+            dragged = value
+        } onCommit: { value in
+            editing = false
+            dragged = value
+            seek()
+        }
+        #else
         let slider = Slider(value: Binding(get: { shown }, set: { value in
             dragged = value
             if !editing { seek() }
@@ -223,6 +234,7 @@ struct PlaybackScrubber: View {
         }
         .controlSize(compact ? .small : .regular)
         .disabled(player.current == nil)
+        #endif
 
         if compact {
             HStack(spacing: 8) {
@@ -260,6 +272,86 @@ struct PlaybackScrubber: View {
     }
 }
 
+#if os(iOS)
+/// The iPhone's seek bar. A tap anywhere on it moves the song to that point; a drag carries the handle
+/// along, and the phone ticks softly each time the handle passes one of `ticks` even steps through
+/// the song, so a drag feels like a smooth, fine texture rather than single knocks.
+struct SeekBar: View {
+    let value: Double
+    let duration: Double
+    let enabled: Bool
+    /// The place the handle is dragged to, while the finger is down.
+    let onDrag: (Double) -> Void
+    /// The place to play from once the finger lifts.
+    let onCommit: (Double) -> Void
+
+    @State private var dragging = false
+    @State private var lastStep: Int?
+    @State private var ticker = UIImpactFeedbackGenerator(style: .soft)
+
+    private static let ticks = 60
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let fraction = duration > 0 ? min(max(value / duration, 0), 1) : 0
+            let track: CGFloat = dragging ? 8 : 5
+            let handle: CGFloat = dragging ? 22 : 14
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.2)).frame(height: track)
+                Capsule().fill(.tint).frame(width: max(width * fraction, track), height: track)
+                Circle()
+                    .fill(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                    .frame(width: handle, height: handle)
+                    .offset(x: min(max(width * fraction - handle / 2, 0), width - handle))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { change in
+                    guard enabled else { return }
+                    let seconds = position(at: change.location.x, width: width)
+                    let step = Int(seconds / duration * Double(Self.ticks))
+                    if !dragging {
+                        ticker.prepare()
+                        withAnimation(.easeOut(duration: 0.15)) { dragging = true }
+                    } else if let lastStep, step != lastStep {
+                        ticker.impactOccurred(intensity: 0.45)
+                    }
+                    lastStep = step
+                    onDrag(seconds)
+                }
+                .onEnded { change in
+                    guard enabled else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { dragging = false }
+                    lastStep = nil
+                    onCommit(position(at: change.location.x, width: width))
+                })
+            .animation(.easeOut(duration: 0.15), value: dragging)
+        }
+        .frame(height: 30)
+        .opacity(enabled ? 1 : 0.5)
+        .accessibilityElement()
+        .accessibilityLabel("Position")
+        .accessibilityValue(formatDuration(ms: Int(value * 1000)))
+        .accessibilityAdjustableAction { direction in
+            guard enabled else { return }
+            switch direction {
+            case .increment: onCommit(min(value + 10, duration))
+            case .decrement: onCommit(max(value - 10, 0))
+            @unknown default: break
+            }
+        }
+    }
+
+    private func position(at x: CGFloat, width: CGFloat) -> Double {
+        guard width > 0 else { return 0 }
+        return Double(min(max(x / width, 0), 1)) * duration
+    }
+}
+#endif
+
 /// Sends Unify's sound to an AirPlay speaker or TV, or back to this Mac, with the system's own picker.
 /// Only Unify's sound goes there; the rest of the Mac stays where it is. Shown only while there is an
 /// AirPlay device to send it to.
@@ -271,11 +363,26 @@ struct AirPlayButton: View {
         // Read so that a crossfade, which hands the song to a new player, points the picker at it.
         let _ = player.engineChanges
         if AirPlayRoutes.shared.available {
+            #if os(iOS)
+            // The same headphones as on Android, over the system's picker, whose own symbol is hidden:
+            // a tap still reaches the picker, which lists the phone, headphones and AirPlay devices.
+            RoutePicker(player: player.engine)
+                .frame(width: size, height: size)
+                .overlay {
+                    Image(systemName: "headphones")
+                        .font(.system(size: size * 0.75))
+                        .foregroundStyle(Theme.text)
+                        .allowsHitTesting(false)
+                }
+                .accessibilityLabel("Play On")
+                .transition(.opacity)
+            #else
             RoutePicker(player: player.engine)
                 .frame(width: size, height: size)
                 .help("AirPlay")
                 .accessibilityLabel("AirPlay")
                 .transition(.opacity)
+            #endif
         }
     }
 }
@@ -368,9 +475,9 @@ private struct RoutePicker: UIViewRepresentable {
 
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = .secondaryLabel
-        // Lime while the sound plays on an AirPlay device.
-        picker.activeTintColor = UIColor(Theme.ink)
+        // Its own AirPlay symbol is hidden: the headphones drawn over it show instead.
+        picker.tintColor = .clear
+        picker.activeTintColor = .clear
         return picker
     }
 

@@ -30,7 +30,11 @@ struct SearchView: View {
     private struct Outcome {
         let query: String
         let tracks: [Music]
+        /// The artists found, whose pages open from the row above the songs.
+        let artists: [Music]
         let errors: [String]
+
+        var isEmpty: Bool { tracks.isEmpty && artists.isEmpty }
     }
 
     /// Changing any part starts a new search and cancels the one under way.
@@ -71,7 +75,7 @@ struct SearchView: View {
                 Spacer(minLength: 0)
                 status
             }
-            if let outcome, !outcome.tracks.isEmpty, !outcome.errors.isEmpty {
+            if let outcome, !outcome.isEmpty, !outcome.errors.isEmpty {
                 ForEach(outcome.errors, id: \.self) { error in
                     Label {
                         Text(error).foregroundStyle(.secondary).lineLimit(2)
@@ -88,7 +92,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private var status: some View {
-        if let outcome, !outcome.tracks.isEmpty {
+        if let outcome, !outcome.isEmpty {
             // A first search shows its progress in the middle; a new one keeps the old results meanwhile.
             if searching {
                 ProgressView().controlSize(.small)
@@ -110,8 +114,18 @@ struct SearchView: View {
             } actions: {
                 Button("Account Settings") { model.open(.accounts) }
             }
-        } else if let outcome, !outcome.tracks.isEmpty {
-            TrackTable(tracks: TrackList(tracks: outcome.tracks).ordered(order), order: $order)
+        } else if let outcome, !outcome.isEmpty {
+            VStack(spacing: 0) {
+                if !outcome.artists.isEmpty {
+                    SearchArtistsRow(artists: outcome.artists)
+                    Divider()
+                }
+                if !outcome.tracks.isEmpty {
+                    TrackTable(tracks: TrackList(tracks: outcome.tracks).ordered(order), order: $order)
+                } else {
+                    Spacer()
+                }
+            }
         } else if searching {
             ProgressView("Searching…")
         } else if let outcome, !outcome.errors.isEmpty {
@@ -154,7 +168,7 @@ struct SearchView: View {
         searching = true
         let found = await model.search(request.text, in: request.scope.sources)
         guard !Task.isCancelled else { return }
-        outcome = Outcome(query: request.text, tracks: interleave(found.tracks), errors: found.errors)
+        outcome = Outcome(query: request.text, tracks: interleave(found.tracks), artists: found.artists, errors: found.errors)
         searching = false
     }
 
@@ -166,5 +180,52 @@ struct SearchView: View {
             for group in groups where rank < group.count { merged.append(group[rank]) }
         }
         return merged
+    }
+}
+
+/// The artists a search found, in a row above the songs: a click opens the artist's page.
+private struct SearchArtistsRow: View {
+    @Environment(AppModel.self) private var model
+    let artists: [Music]
+
+    private static let size: CGFloat = 88
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Artists").font(.headline).padding(.horizontal, 16)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 16) {
+                    ForEach(artists) { artist in
+                        ArtistCard(artist: artist, size: Self.size) { model.open(model.page(for: artist)) }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+        .padding(.vertical, 12)
+    }
+}
+
+private struct ArtistCard: View {
+    let artist: Music
+    let size: CGFloat
+    let open: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: open) {
+            VStack(spacing: 6) {
+                Artwork(url: artist.imageURL, size: size, cornerRadius: size / 2)
+                    .scaleEffect(hovering ? 1.04 : 1)
+                Text(artist.title).font(.callout).lineLimit(1)
+            }
+            .frame(width: size + 16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .contextMenu { Button("Open Artist Page", action: open) }
+        .help(artist.title)
     }
 }

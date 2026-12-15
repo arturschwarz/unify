@@ -14,6 +14,13 @@ struct RootView: View {
     @State private var homePath: [SidebarItem] = []
     @State private var searchPath: [SidebarItem] = []
     @State private var libraryPath: [SidebarItem] = []
+    /// Whether the keyboard is up. The search field rises above it, and the mini player would too and
+    /// cover the field, so the mini player steps aside while typing, as in Apple Music.
+    @State private var keyboardShown = false
+    /// The mini player's height, which each page keeps free at its bottom.
+    @State private var miniPlayerHeight: CGFloat = 0
+    /// Counts the times the Search tab was chosen: each one puts the cursor in the search field.
+    @State private var searchActivations = 0
 
     var body: some View {
         @Bindable var model = model
@@ -25,10 +32,24 @@ struct RootView: View {
                 stack($libraryPath) { LibraryScreen() }
             }
             Tab("Search", systemImage: "magnifyingglass", value: PhoneTab.search, role: .search) {
-                stack($searchPath) { SearchScreen() }
+                stack($searchPath) { SearchScreen(activation: searchActivations) }
             }
         }
+        // Choosing Search goes straight into the search field with the keyboard up, in the system's own
+        // transition; before iOS 26 the page focuses its field itself.
+        .activatesSearchOnTabSelection()
         .background { VideoLoader() }
+        .onChange(of: tab) { _, now in
+            if now == .search { searchActivations += 1 }
+        }
+        // Not animated here: an animation around the whole tab view would also move the tab bar while it
+        // runs its own transition out of search. Only the mini player animates (in `stack`).
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardShown = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardShown = false
+        }
         .onChange(of: model.openings) { show(model.selection) }
         .sheet(isPresented: Binding(get: { model.nowPlayingShown }, set: { model.setNowPlaying($0) })) {
             NowPlayingScreen()
@@ -43,12 +64,27 @@ struct RootView: View {
         }
     }
 
+    /// A tab's stack of pages with the mini player floating over its bottom. The mini player stays put
+    /// while pages are pushed and popped; each page keeps its height free at the bottom, so lists and
+    /// scrolling pages end above it rather than under it. (An inset on the stack itself does not
+    /// reach the pages' scroll views.)
     private func stack<Root: View>(_ path: Binding<[SidebarItem]>, @ViewBuilder root: () -> Root) -> some View {
-        NavigationStack(path: path) {
-            root().navigationDestination(for: SidebarItem.self) { PageScreen(item: $0) }
+        let showsMiniPlayer = player.current != nil && !keyboardShown
+        let room = showsMiniPlayer ? miniPlayerHeight : 0
+        return NavigationStack(path: path) {
+            root()
+                .miniPlayerRoom(room)
+                .navigationDestination(for: SidebarItem.self) { PageScreen(item: $0).miniPlayerRoom(room) }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if player.current != nil { MiniPlayer() }
+        .overlay(alignment: .bottom) {
+            ZStack {
+                if showsMiniPlayer {
+                    MiniPlayer()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.25), value: showsMiniPlayer)
         }
     }
 
@@ -147,6 +183,20 @@ struct MiniPlayer: View {
 }
 
 extension View {
+    @ViewBuilder
+    func activatesSearchOnTabSelection() -> some View {
+        if #available(iOS 26.0, *) {
+            tabViewSearchActivation(.searchTabSelection)
+        } else {
+            self
+        }
+    }
+
+    /// Keeps `height` free at the bottom of a page, under the floating mini player.
+    func miniPlayerRoom(_ height: CGFloat) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: height) }
+    }
+
     /// The model's sheets, alerts and confirmations. Only one place presents them at a time: the
     /// root, or the large player while it covers the root.
     func modelPresentations(active: Bool) -> some View { modifier(ModelPresentations(active: active)) }

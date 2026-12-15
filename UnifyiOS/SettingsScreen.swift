@@ -82,6 +82,16 @@ struct SettingsScreen: View {
             }
 
             Section {
+                LabeledContent("Order of the sections", value: model.sidebarSections == SidebarSection.allCases ? "Default" : "Your order")
+                Button("Reset Order") { model.resetSidebarSections() }
+                    .disabled(model.sidebarSections == SidebarSection.allCases)
+            } header: {
+                Text("Library Sections")
+            } footer: {
+                Text("Drag a section by its handle in the Library to move it, or touch and hold its title for a menu.")
+            }
+
+            Section {
                 LabeledContent("Songs played", value: "\(model.history.plays.count)")
                 Button("Clear History…", role: .destructive) { clearingHistory = true }
                     .disabled(model.history.plays.isEmpty)

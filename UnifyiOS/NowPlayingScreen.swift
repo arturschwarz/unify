@@ -21,11 +21,7 @@ struct NowPlayingScreen: View {
             VStack(spacing: 0) {
                 topBar
                 Spacer(minLength: 12)
-                if showingQueue {
-                    QueueList().frame(maxHeight: .infinity)
-                } else {
-                    picture(width: width, height: geometry.size.height * 0.45)
-                }
+                picture(width: width, height: geometry.size.height * 0.45)
                 Spacer(minLength: 12)
                 details
                 Spacer(minLength: 8)
@@ -38,6 +34,14 @@ struct NowPlayingScreen: View {
         .presentationDragIndicator(.visible)
         .modelPresentations(active: true)
         .fullScreenCover(isPresented: $fullScreenVideo) { FullScreenVideoScreen() }
+        // Up Next in a sheet over the large player, half the screen high and pulled up for more.
+        .sheet(isPresented: $showingQueue) {
+            QueueList()
+                .environment(player)
+                .padding(.top, 24)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
     }
 
     private var topBar: some View {
@@ -139,7 +143,7 @@ struct NowPlayingScreen: View {
                 }
                 .accessibilityLabel(showsVideo ? "Show the Cover" : "Show the Video")
             }
-            Button { withAnimation(.easeInOut(duration: 0.25)) { showingQueue.toggle() } } label: {
+            Button { showingQueue = true } label: {
                 Image(systemName: "list.bullet")
                     .font(.title3)
                     .foregroundStyle(showingQueue ? Theme.ink : Theme.text)
@@ -171,15 +175,15 @@ private struct Backdrop: View {
     }
 }
 
-/// The queue: the songs already played greyed out above the current one, which the list starts at,
-/// and those to come. A tap plays a song.
+/// Up Next: the songs already played greyed out above the current one, which the list starts at, and
+/// those to come. A tap plays a song.
 private struct QueueList: View {
     @Environment(Player.self) private var player
 
     var body: some View {
         let current = player.index
         VStack(alignment: .leading, spacing: 6) {
-            Text("Up Next").font(.headline)
+            Text("Up Next").font(.title3.bold()).padding(.horizontal, 20)
             ScrollViewReader { scroller in
                 List {
                     ForEach(Array(player.queue.enumerated()), id: \.offset) { position, music in
