@@ -5,11 +5,13 @@
 <h1 align="center">Unify</h1>
 
 <p align="center">
-  <strong>All your music. One app. On your Mac, your iPhone and your Android phone.</strong>
+  <strong>All your music. One app. On your Mac, your Windows PC, your iPhone and your Android phone.</strong>
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/arturschwarz/unify/releases/latest">Download Unify for Mac</a></strong> · macOS 15 Sequoia or later
+  <br>
+  <strong><a href="https://github.com/arturschwarz/unify/releases/latest">Download Unify for Windows</a></strong> · Windows 10 or 11
   <br>
   <strong><a href="#on-your-iphone">Unify for iPhone</a></strong> · iOS 18 or later, with CarPlay
   <br>
@@ -17,8 +19,8 @@
 </p>
 
 Your playlists live on Spotify. Your favourite remixes are on SoundCloud. That one live version only
-exists on YouTube Music. Unify brings them together in one fast, native player for macOS, iOS and
-Android, so you can stop switching apps and just press play.
+exists on YouTube Music. Unify brings them together in one fast, native player for macOS, Windows,
+iOS and Android, so you can stop switching apps and just press play.
 
 ![Unify's Home page, with playlists from Spotify, YouTube Music and SoundCloud side by side](docs/screenshots/home.png)
 
@@ -97,6 +99,31 @@ the song playing floats in a mini player above the tabs, and a tap on it opens t
 - **Feels at home.** Material 3 throughout, with predictive back: swipe back slowly to peek at the
   page you came from. Drag the seek bar and the phone ticks gently as the song goes by.
 
+## Unify on Windows
+
+The Mac app's look and features on your Windows PC: the same sidebar, Home page, search, playlists,
+downloads, equalizer, music videos and large player.
+
+- **A mini player in the system tray.** Close the window and the music keeps going. Click Unify's
+  icon in the tray for the song, controls and volume.
+- **Media keys and Windows' own media controls** play, pause and skip.
+- **Your own files.** Add folders of music; new files show up on their own.
+- **Plays where you want it.** Choose the output device right from the player.
+- **Opens at sign-in**, if you like, and waits in the system tray.
+- **Updates itself**, just like on the Mac: a button next to your profile picture downloads the new
+  version and restarts Unify with it.
+
+| Keys | |
+| --- | --- |
+| Ctrl+Space | Play or pause |
+| Ctrl+→, Ctrl+← | Next, previous |
+| Ctrl+F | Find in the playlist |
+| Ctrl+[ or Alt+← | Back |
+| Ctrl+, | Settings |
+| Ctrl+R | Refresh your playlists |
+| Ctrl+Shift+I | Import a playlist |
+| Esc | Close the large player |
+
 ## Features
 
 ### Your whole library in one place
@@ -104,7 +131,7 @@ the song playing floats in a mini player above the tabs, and a tap on it opens t
 - **Spotify, YouTube Music and SoundCloud together.** Your playlists, Liked Songs, Liked Music and
   SoundCloud likes, all in one sidebar.
 - **Search everything at once.** One search field covers every service you use and the music on your
-  Mac. Or narrow it down to a single source with one click.
+  computer. Or narrow it down to a single source with one click.
 - **Find any song in a playlist.** Filter a long playlist by title, artist or album as you type, and
   sort it by playlist order, recently added or reverse order. Or click a column header to sort by
   title, artist, album, source or length; click again to reverse it, and a third time for the
@@ -173,20 +200,22 @@ the song playing floats in a mini player above the tabs, and a tap on it opens t
 
 ![Unify's Home page in light mode](docs/screenshots/home-light.png)
 
-Most of these features work on the iPhone and on Android too. The menu bar mini player, opening at
-login, column sorting and keyboard shortcuts are the Mac's, and the built-in updates are the Mac's
-and Android's.
+Most of these features work on the iPhone and on Android too. The mini player in the menu bar (on
+Windows, in the system tray), opening at login, column sorting and keyboard shortcuts are for the
+Mac and Windows, and the built-in updates are for the Mac, Windows and Android.
 
 ## Private by design
 
-Unify runs entirely on your Mac, iPhone or Android phone. Your listening history and your own
+Unify runs entirely on your Mac, PC, iPhone or Android phone. Your listening history and your own
 playlists are kept on your device, never uploaded anywhere. Your sign-ins are stored safely in the
-keychain, or on Android encrypted with a key that never leaves the phone's keystore. See
+keychain, on Windows encrypted for your user account, or on Android encrypted with a key that never
+leaves the phone's keystore. See
 [PRIVACY.md](PRIVACY.md) for the details.
 
 ## Requirements
 
-- **macOS 15 Sequoia or later**, **iOS 18 or later** on an iPhone, or **Android 10 or later**
+- **macOS 15 Sequoia or later**, **Windows 10 (version 2004 or later) or Windows 11** on a 64-bit
+  Intel or AMD PC, **iOS 18 or later** on an iPhone, or **Android 10 or later**
 - An internet connection for streaming (downloaded playlists and your own files play offline)
 - Optional: a Spotify, YouTube Music or SoundCloud account to bring your library along. Search and
   playback also work without one.
@@ -206,7 +235,7 @@ keychain, or on Android encrypted with a key that never leaves the phone's keyst
 **Updating:** download the new DMG and drag Unify onto Applications again, replacing the old copy.
 Your playlists, history and settings stay where they are.
 
-### Building from source
+#### Building it yourself on a Mac
 
 If you'd rather build Unify yourself, you need [Xcode 26](https://apps.apple.com/app/xcode/id497799835)
 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`):
@@ -221,6 +250,38 @@ cp -R build/Build/Products/Release/Unify.app /Applications/
 
 A copy you build yourself is signed on your own Mac. When you switch between it and a downloaded
 release, Unify may not be allowed to read your saved sign-ins: sign in again in **Account Settings**.
+
+### On your Windows PC
+
+1. **Download** `Unify-<version>-windows.zip` from the
+   [latest release](https://github.com/arturschwarz/unify/releases/latest).
+2. **Unzip it** and put the `Unify` folder where it can stay, such as
+   `C:\Users\<you>\AppData\Local\Programs`. To update itself, Unify must be allowed to change that
+   folder, so `C:\Program Files` is not a good place.
+3. **Open `Unify.exe`** in it. If Windows says it protected your PC, choose **More info**, then **Run
+   anyway**: this copy is not signed.
+4. **Sign in** to the services you use, in the introduction or later in **Settings › Account
+   Settings**.
+
+Signing in to Google and SoundCloud uses Microsoft's WebView2, which is part of Windows 11. If your
+Windows 10 lacks it, install it from
+[Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
+
+**Updating:** Unify updates itself. When a new version is out, a button appears next to your profile
+picture: click it to download the update, and once more to restart Unify with it. To update by hand,
+quit Unify from its icon in the system tray and replace the folder. Your playlists, history,
+downloads and settings are kept elsewhere and stay where they are.
+
+#### Building it yourself
+
+With the [.NET 10 SDK](https://dotnet.microsoft.com/download), on Windows (in Git Bash), a Mac or
+Linux, run in the `unify` folder:
+
+```sh
+UnifyWindows/scripts/publish.sh
+```
+
+The app is then in `UnifyWindows/dist/Unify`.
 
 ### On your iPhone
 
@@ -289,9 +350,9 @@ contributors.
 Melo did the hard work: the idea of one player for all your music services, the design of how it all
 fits together, and the work of figuring out how each service can be reached. Unify carries Melo's
 logic over from Kotlin for Android to Swift for macOS and iOS, with an interface of its own and
-features built for the Mac and the iPhone. Unify for Android brings that interface and those features
-back to Android. All credit for the original app goes to Melo's authors. If you have an Android
-phone, go give Melo a try, and a star.
+features built for the Mac and the iPhone. Unify for Windows is a translation of the Mac app, and
+Unify for Android brings that interface and those features back to Android. All credit for the
+original app goes to Melo's authors. If you have an Android phone, go give Melo a try, and a star.
 
 ## Disclaimer and legal
 
@@ -299,7 +360,7 @@ Unify is an independent, community-built player. It is not affiliated with, endo
 connected to Spotify, Google, YouTube, SoundCloud or any of their parent companies.
 
 - **No music is hosted.** Unify has no servers holding music. It plays the files on your device and
-  streams from YouTube Music and SoundCloud, which your Mac, iPhone or Android phone reaches
+  streams from YouTube Music and SoundCloud, which your Mac, PC, iPhone or Android phone reaches
   directly, with your own account if you sign in.
 - **Spotify is metadata only.** Unify reads your Spotify library, playlists and recommendations, and
   adds songs to your own playlists when you ask it to. It never streams audio from Spotify; every
@@ -325,7 +386,9 @@ of Melo's logic, Unify is a modified version of Melo under section 5 of the lice
 client list and decipher transforms come from the Android app's ports of Resona (MIT) and
 yt-dlp-android (MIT). `Unify/YouTube/Solver/` is [yt-dlp's EJS solver](https://github.com/yt-dlp/ejs)
 (Unlicense, bundling meriyah, ISC, and astring, MIT), as shipped with InnerTubeX; the files keep
-their notices. The Spotify, YouTube Music and SoundCloud logos in the introduction come from
-[Simple Icons](https://simpleicons.org) (CC0); they are trademarks of their owners.
+their notices. What else the Windows app is made with is in
+[UnifyWindows/NOTICES.md](UnifyWindows/NOTICES.md). The Spotify, YouTube Music and SoundCloud logos
+in the introduction come from [Simple Icons](https://simpleicons.org) (CC0); they are trademarks of
+their owners.
 
 Screenshots show a made-up demo library. The artists, songs and accounts in them are fictional.

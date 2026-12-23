@@ -1,7 +1,8 @@
 # Privacy
 
-**The short version:** Unify has no servers and collects nothing. It runs on your Mac or iPhone and
-talks only to the music services you use, and on the Mac to GitHub to look for updates. There is no
+**The short version:** Unify has no servers and collects nothing. It runs on your Mac, Windows PC,
+iPhone or Android phone and talks only to the music services you use, and, except on the iPhone, to
+GitHub to look for updates. There is no
 Unify account, no analytics, no crash reporting, no advertising and no tracking. Nothing you do in
 Unify is sent to its developer.
 
@@ -19,6 +20,10 @@ Everything Unify keeps is stored on your Mac, in these places:
 On the iPhone, the same things are kept inside Unify's own storage on the iPhone, which no other app
 can read. Songs you add from the Files app are copied to Unify's folder, which you see in Files
 under **On My iPhone › Unify**. Your sign-ins are in the iPhone's keychain.
+
+On Windows, everything Unify keeps is in `%LOCALAPPDATA%\Unify`. Your sign-ins there are encrypted by
+Windows for your user account. `log.txt` in that folder notes what went wrong during playback,
+downloads and updates; it never leaves your PC.
 
 Your listening history is used only to arrange the Home page: what you played lately, your top
 artists and playlists, and new music from the artists you like. It never leaves your device.
@@ -38,7 +43,8 @@ service handles what it receives under its own privacy policy.
   unlike.
 - Like Spotify's own Android app, a description of the device: your Mac's model identifier (such
   as `Mac15,6`), its screen size and macOS version, and a random device ID made by Unify. On the
-  iPhone: its hardware model code, its iOS version, a fixed screen size and a random device ID.
+  iPhone: its hardware model code, its iOS version, a fixed screen size and a random device ID. On
+  Windows: the PC's maker and model, its Windows version, its screen size and a random device ID.
 - When you sign in with a password, Unify sends it to Spotify once and keeps only the credential
   Spotify returns.
 
@@ -60,7 +66,7 @@ service handles what it receives under its own privacy policy.
 
 **Cover art** is loaded from the services' image servers.
 
-**GitHub**, on the Mac only ([privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement))
+**GitHub**, on the Mac, Windows and Android ([privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement))
 - When Unify starts, and every six hours while it runs, it asks GitHub for the latest release of
   Unify. The request carries only Unify's version. When you choose to update, the new version is
   downloaded from GitHub. GitHub sees your IP address, as any website does.
@@ -89,6 +95,8 @@ app (notarization). That is part of macOS, not of Unify.
   and delete the items named `de.arturschwarz.unify` in Keychain Access.
 - **On the iPhone:** sign out of each service in Settings → Accounts, then delete the app.
   Deleting it removes everything Unify kept, including the songs you added from Files.
+- **On Windows:** turn off opening at sign-in in Settings, quit Unify from its icon in the system
+  tray, and delete its folder and `%LOCALAPPDATA%\Unify`.
 
 ## Changes
 

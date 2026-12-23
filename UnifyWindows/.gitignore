@@ -1,0 +1,9 @@
+bin/
+obj/
+dist/
+.cache/
+TestResults/
+.DS_Store
+.vs/
+.idea/
+*.user

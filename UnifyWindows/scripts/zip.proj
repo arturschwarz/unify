@@ -1,0 +1,4 @@
+<!-- Zips a folder's contents, wherever dotnet runs: dotnet msbuild scripts/zip.proj -p:From=… -p:To=… -->
+<Project DefaultTargets="Zip">
+  <Target Name="Zip"><ZipDirectory SourceDirectory="$(From)" DestinationFile="$(To)" Overwrite="true" /></Target>
+</Project>
