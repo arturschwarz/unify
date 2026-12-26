@@ -132,7 +132,11 @@ fun RootScreen() {
             }
             else -> {
                 val current = stacks.getValue(tab)
-                if (current.lastOrNull() != item) current.add(item)
+                if (current.lastOrNull() != item) {
+                    // Settings open at their top, where an update shows, not where they were last left.
+                    if (item == Page.Settings) states.removeState(Destination(tab, current.size + 1, item).key)
+                    current.add(item)
+                }
             }
         }
     }

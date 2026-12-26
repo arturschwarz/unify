@@ -70,6 +70,8 @@ import coil.compose.SubcomposeAsyncImage
 import de.arturschwarz.unify.BuildConfig
 import de.arturschwarz.unify.app.AppModel
 import de.arturschwarz.unify.app.Page
+import de.arturschwarz.unify.app.Updater
+import de.arturschwarz.unify.app.release
 import de.arturschwarz.unify.core.Prefs
 import de.arturschwarz.unify.core.Preferences
 import de.arturschwarz.unify.playback.Downloads
@@ -141,7 +143,9 @@ fun SettingsScreen(onBack: () -> Unit) {
     var removingDownloads by remember { mutableStateOf(false) }
     val manifest = Downloads.manifest
     SettingsPage("Settings", onBack) {
-        item { UpdateBanner() }
+        // Only while there is one: an empty row at the top counts as scrolled past, and an update that comes
+        // later would be above what is seen.
+        if (Updater.state.release != null) item { UpdateBanner() }
         section(null) {
             Row(Modifier.fillMaxWidth().clickable { model.open(Page.Accounts) }.padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
