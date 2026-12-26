@@ -298,7 +298,6 @@ public sealed class TrackTable : UserControl
             });
             this.Clickable();
             PointerPressed += (_, args) => table.Press(Place, args);
-            DoubleTapped += (_, args) => { args.Handled = true; table.Play(Place); };
             this.Context(() => table.Actions(Place));
         }
 
@@ -327,6 +326,9 @@ public sealed class TrackTable : UserControl
             }
             else Select([place]);
         }
+        // Not DoubleTapped: it wants both clicks on the same element, and the first one changes what is under
+        // the pointer, as it draws the row chosen.
+        if (args.ClickCount == 2) Play(place);
     }
 
     protected override void OnKeyDown(KeyEventArgs args)

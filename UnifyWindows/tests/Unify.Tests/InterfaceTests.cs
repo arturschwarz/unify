@@ -102,6 +102,38 @@ public class InterfaceTests : FolderTest
         Downloads.Shared.Remove(list.Id);
     });
 
+    /// A row's highlight comes with the first click: the second one must still make a double-click, in the
+    /// room between the texts as on them.
+    [Theory]
+    [InlineData(0.02), InlineData(0.3), InlineData(0.52), InlineData(0.7), InlineData(0.97)]
+    public Task ARowNotYetChosenPlaysWithOneDoubleClick(double across) => With(async () =>
+    {
+        Mix();
+        await Settle();
+        await Click(Text("Mix"));
+        Player.Shared.Restore(new([Track("ytm:track:rest")], 0, 0, null));
+        await Settle();
+        var row = Text("Alpha").GetVisualAncestors().OfType<RowList.Row>().First();
+        await Click(row, across: across);
+        Assert.Equal("ytm:track:rest", Player.Shared.Current?.Id);
+        await Task.Delay(600);
+        await Click(Text("Glass").GetVisualAncestors().OfType<RowList.Row>().First(), times: 2, across: across);
+        Assert.Equal("Glass", Player.Shared.Current?.Title);
+        Player.Shared.Restore(new([Track("ytm:track:rest")], 0, 0, null));
+    });
+
+    [Fact]
+    public Task APlaylistInTheSidebarPlaysWithOneDoubleClick() => With(async () =>
+    {
+        Mix();
+        await Settle();
+        Player.Shared.Restore(new([Track("ytm:track:rest")], 0, 0, null));
+        await Click(Text("Mix").GetVisualAncestors().OfType<Pressable>().First(), times: 2, across: 0.8);
+        await Settle(500);
+        Assert.Equal("Glass", Player.Shared.Current?.Title);
+        Player.Shared.Restore(new([Track("ytm:track:rest")], 0, 0, null));
+    });
+
     [Fact]
     public Task RowsAreChosenAndUsedFromTheirMenu() => With(async () =>
     {
