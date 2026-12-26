@@ -286,6 +286,32 @@ class YouTubeTest {
     }
 
     @Test
+    fun theSameTitleByAnotherArtistIsRefused() {
+        val gravity = MatchQuery("k", "Gravity", "Alexander, LAUTRE.", 192_111)
+        val other = track("ytm:track:1", "Gravity", "Alex Alexander", ms = 201_000)
+        assertEquals(null, TrackMatcher.bestMatch(gravity, listOf(other), emptyList()))
+        for ((title, artist) in listOf("Gravity" to "Alexander & LAUTRE.", "Gravity" to "Alexander und LAUTRE.",
+            "Alexander & LAUTRE. - Gravity" to "Tribal Trap", "Alexander | Gravity" to "Uploads")) {
+            val match = TrackMatcher.bestMatch(gravity, listOf(other), listOf(track("ytm:track:2", title, artist, ms = 193_000)))
+            assertEquals(title, "ytm:track:2", match?.first?.id)
+            assertTrue(title, TrackMatcher.isCertain(gravity, match))
+        }
+        assertEquals(listOf("Gravity Alexander LAUTRE.", "Gravity Alexander"), TrackMatcher.searchTexts(gravity))
+        // The song's own title, repeated, is no proof of the artist.
+        assertEquals(null, TrackMatcher.bestMatch(gravity, emptyList(), listOf(track("ytm:track:3", "Gravity | Gravity", "Someone", ms = 193_000))))
+    }
+
+    @Test
+    fun theRemixAskedForIsFound() {
+        val query = MatchQuery("k", "Singularity - Altare Remix", "REMNANT.exe, Altare", 236_000)
+        val original = track("ytm:track:1", "Singularity", "REMNANT.exe", ms = 236_000)
+        val otherRemix = track("ytm:track:2", "Singularity (Someone Remix)", "REMNANT.exe", ms = 236_000)
+        val remix = track("ytm:track:3", "REMNANT.exe - Singularity (Altare Remix)", "REMNANT.exe", ms = 237_000)
+        assertEquals("ytm:track:3", TrackMatcher.bestMatch(query, listOf(original, otherRemix), listOf(remix))?.first?.id)
+        assertEquals("Singularity - Altare Remix REMNANT.exe Altare", TrackMatcher.searchTexts(query).first())
+    }
+
+    @Test
     fun audioFormatsPreferKnownLengthsAndBitrate() {
         val formats = listOf(
             YouTubeFormat(1, "u", null, "audio/mp4", 128, -1),

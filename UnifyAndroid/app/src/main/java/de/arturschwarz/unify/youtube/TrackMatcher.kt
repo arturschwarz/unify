@@ -18,9 +18,11 @@ data class MatchQuery(val key: String, val title: String, val artists: String, v
  * track plays through its match. Matches are kept on the phone, so a track is looked up once.
  */
 object TrackMatcher {
-    private const val ACCEPTED = 0.55
-    private const val CONFIDENT = 0.8
-    private const val MIN_TITLE = 0.45
+    private const val ACCEPTED = 0.6
+    private const val CONFIDENT = 0.93
+    private const val MIN_TITLE = 0.6
+    /** Two recordings this close in length are taken for the same version. */
+    private const val SAME_LENGTH_MS = 5000
     private const val SONG_BONUS = 0.05
     private const val ALBUM_BONUS = 0.05
     private const val VERSION_PENALTY = 0.25
@@ -28,11 +30,21 @@ object TrackMatcher {
         "live", "remix", "acoustic", "instrumental", "karaoke", "cover", "sped", "slowed", "nightcore",
         "8d", "reverb", "demo", "lyrics", "reaction", "tutorial", "lesson", "edit", "extended",
     )
+    /** The words that name another recording: a track that carries one is not matched by the original. */
+    private val recordingWords = listOf(
+        "live", "remix", "acoustic", "instrumental", "karaoke", "cover", "sped", "slowed", "nightcore", "8d", "demo", "extended",
+    )
+    /** What stands between artists, also as YouTube Music writes "and" in other languages. */
+    private const val ARTIST_SEPARATORS = ",|&|;|/|\\s(?:feat\\.?|ft\\.?|featuring|with|x|vs\\.?|and|und|et|y|e|og|och|en)\\s"
+    /** What divides an upload's title: "Artist - Title", "Artist | Title", "Title (feat. Artist)". */
+    private const val TITLE_SEPARATORS = "[()\\[\\]|\"“”]|\\s[^\\p{L}\\p{N}\\s]+\\s"
     private const val PARENTHETICALS = "[(\\[][^)\\]]*[)\\]]"
 
     /** In unit tests there is no store: nothing is remembered. */
     var store: MutableMap<String, String>? = null
-    private val preferences by lazy { Unify.context.getSharedPreferences("youtube.matches", Context.MODE_PRIVATE) }
+
+    /** Named anew when the matching changes, so that songs are looked up again: older matches could be another artist's song. */
+    private val preferences by lazy { Unify.context.getSharedPreferences("youtube.matches.2", Context.MODE_PRIVATE) }
 
     fun known(key: String): String? = store?.get(key) ?: if (Unify.isStarted) preferences.getString(key, null) else null
 
@@ -47,36 +59,61 @@ object TrackMatcher {
     }
 
     /**
-     * Searches the songs shelf, then the videos shelf when no song is a confident match. Null when the
-     * searches worked and found nothing that matches; a search that failed throws instead, since it says
-     * nothing about whether a recording exists (the song is tried again rather than skipped).
+     * Searches the songs shelf for the title and all artists, then for the title and the first artist, then
+     * the videos shelf, until a match is certain. Null when the searches worked and found nothing that
+     * matches; a search that failed throws instead, since it says nothing about whether a recording exists
+     * (the song is tried again rather than skipped).
      */
     suspend fun resolve(query: MatchQuery): String? {
         known(query.key)?.let { return it }
-        val primaryArtist = query.artists.split(",").firstOrNull()?.trim() ?: ""
-        val text = "${coreTitle(query.title)} $primaryArtist".trim()
-        val songs = try {
-            YouTubeMusic.searchSongs(text)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            throw searchFailure(error)
-        }
-        var chosen = bestMatch(query, songs, emptyList())
-        if (chosen == null || chosen.second < CONFIDENT) {
+        val texts = searchTexts(query)
+        val songs = mutableListOf<Music>()
+        val videos = mutableListOf<Music>()
+        var failure: Exception? = null
+        var chosen: Pair<Music, Double>? = null
+        suspend fun look(search: suspend () -> Unit) {
             try {
-                chosen = bestMatch(query, songs, YouTubeMusic.searchVideos(text))
+                search()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                // A song found already will do; without one, nothing is known.
-                if (chosen == null) throw searchFailure(error)
+                failure = failure ?: error
             }
+            chosen = bestMatch(query, songs, videos)
         }
+        for (text in texts) {
+            if (isCertain(query, chosen)) break
+            look { songs += YouTubeMusic.searchSongs(text) }
+            // YouTube Music that does not answer is not asked again and again.
+            failure?.let { if (songs.isEmpty()) throw searchFailure(it) }
+        }
+        if (!isCertain(query, chosen)) look { videos += YouTubeMusic.searchVideos(texts[0]) }
+        if (chosen == null && failure == null && texts.size > 1) look { videos += YouTubeMusic.searchVideos(texts[1]) }
+        // A song found already will do; without one, nothing is known.
+        failure?.let { if (chosen == null) throw searchFailure(it) }
         val music = chosen?.first?.takeIf { it.id.startsWith(YouTubeIDs.TRACK) } ?: return null
         val videoID = music.id.removePrefix(YouTubeIDs.TRACK)
-        remember(query.key, videoID)
+        // Kept only when every search answered: the one that failed may have had the better recording.
+        if (failure == null) remember(query.key, videoID)
         return videoID
+    }
+
+    /**
+     * What to search for: the title with all artists, which finds songs whose first artist has a common
+     * name, then with the first one alone. A remix or live recording is searched for as such.
+     */
+    fun searchTexts(query: MatchQuery): List<String> {
+        val artists = query.artists.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val core = coreTitle(query.title)
+        val normalized = normalize(query.title)
+        val full = if (recordingWords.any { containsWord(normalized, it) }) query.title.replacing("[()\\[\\]]", " ") else core
+        return listOf("$full ${artists.take(3).joinToString(" ")}".trim(), "$core ${artists.firstOrNull() ?: ""}".trim()).distinct()
+    }
+
+    /** Whether title, artists and length agree so well that no further search is needed. */
+    fun isCertain(query: MatchQuery, match: Pair<Music, Double>?): Boolean {
+        if (match == null || match.second < CONFIDENT) return false
+        return query.durationMs <= 0 || abs(query.durationMs - match.first.durationMs) <= SAME_LENGTH_MS
     }
 
     /** Why no match could be looked for, keeping YouTube's status (a bot check pauses downloads). */
@@ -89,51 +126,96 @@ object TrackMatcher {
             .filter { it.second >= ACCEPTED }
             .maxByOrNull { it.second }
 
-    /** 0…1: title (45 %), artist (35 %) and duration (20 %), minus versions the original is not. */
+    /**
+     * Title (45 %), artist (35 %) and duration (20 %), about 0…1, minus versions the original is not and
+     * songs by someone else.
+     */
     fun score(query: MatchQuery, candidate: Music): Double {
         val title = titleSimilarity(query.title, candidate.title)
         if (title < MIN_TITLE) return 0.0
-        val artist = artistSimilarity(query.artists, candidate.subtitle, candidate.title)
-        val duration = durationSimilarity(query.durationMs, candidate.durationMs)
-        var total = 0.45 * title + 0.35 * artist + 0.20 * duration
-        val wanted = normalize(query.title + " " + query.album)
-        val found = normalize(candidate.title)
-        for (word in versionWords) if (containsWord(found, word) && !containsWord(wanted, word)) total -= VERSION_PENALTY
-        if (query.durationMs > 0 && candidate.durationMs > 0 && abs(query.durationMs - candidate.durationMs) > 60_000) total -= 0.2
-        if (query.album.isNotEmpty() && normalize(query.album) == normalize(candidate.album)) total += ALBUM_BONUS
-        return total.coerceIn(0.0, 1.0)
+        val artist = artistSimilarity(query.artists, candidate.subtitle, candidate.title, query.title)
+        var total = 0.45 * title + 0.35 * artist + 0.20 * durationSimilarity(query.durationMs, candidate.durationMs)
+        val timed = query.durationMs > 0 && candidate.durationMs > 0
+        val apart = if (timed) abs(query.durationMs - candidate.durationMs) else 0
+        val sameLength = timed && apart <= SAME_LENGTH_MS
+        val wantedTitle = normalize(query.title)
+        val wantedAlbum = normalize(query.album)
+        val foundTitle = normalize(candidate.title)
+        val foundAlbum = normalize(candidate.album)
+        for (word in versionWords) {
+            if (!containsWord(foundTitle, word) || containsWord("$wantedTitle $wantedAlbum", word)) continue
+            // "Edit" and "Extended" speak of the length, which says it better.
+            if (sameLength && (word == "edit" || word == "extended")) continue
+            total -= VERSION_PENALTY
+        }
+        val versions = recordingWords.filter { containsWord(wantedTitle, it) }
+        for (word in versions) {
+            if (!containsWord("$foundTitle $foundAlbum", word) && !(sameLength && word == "extended")) total -= VERSION_PENALTY
+        }
+        // Which remix it is stands in the rest of the title: "Song - Someone Remix".
+        if (versions.isNotEmpty()) {
+            val words = wantedTitle.split(" ").toSet()
+            val missing = words - "$foundTitle ${normalize(candidate.subtitle)}".split(" ").toSet()
+            total -= 0.3 * missing.size / words.size
+        }
+        if (apart > 60_000) total -= 0.2
+        if (title < 0.85 && apart > 10_000) total -= 0.2
+        val sameAlbum = wantedAlbum.isNotEmpty() && wantedAlbum == foundAlbum
+        if (sameAlbum) total += ALBUM_BONUS
+        // The same title by someone else is another song. Only the album can vouch for a name written
+        // differently, and not that of a single, which is called like the song.
+        val vouched = sameAlbum && wantedAlbum != normalize(coreTitle(query.title)) && apart <= 3000
+        if (artist < 0.7 && !vouched) total -= 0.3
+        return max(total, 0.0)
     }
 
     fun titleSimilarity(wanted: String, found: String): Double {
         val a = normalize(coreTitle(wanted))
         if (a.isEmpty()) return 0.0
         // A video title often wraps the song title: "Artist - Title (Official Video)".
-        val bare = found.replacing(PARENTHETICALS, " ")
-        val afterDash = bare.indexOf(" - ").let { if (it >= 0) bare.substring(it + 3) else "" }
-        val forms = listOf(coreTitle(found), bare, afterDash).map(::normalize).filter { it.isNotEmpty() }.distinct()
+        val forms = (listOf(coreTitle(found), found.replacing(PARENTHETICALS, " ")) + parts(found, TITLE_SEPARATORS))
+            .map(::normalize).filter { it.isNotEmpty() }
         var best = 0.0
         for (b in forms) {
-            if (a == b) return 1.0
-            val tokens = tokenSimilarity(a, b)
+            if (compact(a) == compact(b)) return 1.0
             val edit = 1 - levenshtein(a, b).toDouble() / max(a.length, b.length)
-            val contained = if (containsWord(b, a)) 0.9 else 0.0
-            best = maxOf(best, tokens, edit, contained)
+            best = maxOf(best, tokenSimilarity(a, b), edit, if (containsWord(b, a)) 0.7 else 0.0)
         }
         return best
     }
 
-    fun artistSimilarity(wanted: String, found: String, foundTitle: String): Double {
-        var names = listOf(wanted)
-        for (separator in listOf(",", "&", " feat.", " ft.", " x ")) names = names.flatMap { it.split(separator) }
-        names = names.map(::normalize).filter { it.isNotEmpty() }
+    /**
+     * 1 when all artists are credited, a little less when only some are. A name that merely occurs in
+     * another one ("Alexander" in "Alex Alexander") counts for little.
+     */
+    fun artistSimilarity(wanted: String, found: String, foundTitle: String, wantedTitle: String = ""): Double {
+        val names = artistNames(wanted)
         val primary = names.firstOrNull() ?: return 0.5
-        val channel = normalize(found.replacing("vevo|- topic|official", " ", setOf(RegexOption.IGNORE_CASE)))
-        val haystack = "$channel ${normalize(foundTitle)}"
-        if (channel.isNotEmpty() && (channel == primary || containsWord(haystack, primary) ||
-                channel.replace(" ", "") == primary.replace(" ", ""))) return 1.0
-        if (names.any { containsWord(haystack, it) }) return 0.8
-        return tokenSimilarity(primary, channel) * 0.8
+        val channel = found.replacing("vevo|- topic|official", " ", setOf(RegexOption.IGNORE_CASE))
+        // An upload names the artists in its title. The song's own title there is no artist.
+        val title = compact(normalize(coreTitle(wantedTitle)))
+        val credited = artistNames(channel) + parts(foundTitle, TITLE_SEPARATORS).flatMap {
+            artistNames(it.replacing("\\b(feat|ft|by)\\b\\.?", ",", setOf(RegexOption.IGNORE_CASE)))
+        }.filter { it != title }
+        val words = parts(wanted, ARTIST_SEPARATORS).map(::normalize).filter { it.isNotEmpty() }
+        val normalizedChannel = normalize(channel)
+        if (credited.containsAll(names)) return 1.0
+        if (words.size > 1 && words.all { containsWord(normalizedChannel, it) }) return 1.0
+        if (primary in credited) return 0.9
+        if (names.any { it in credited }) return 0.75
+        val haystack = "$normalizedChannel ${normalize(foundTitle)}"
+        if (words.any { containsWord(haystack, it) }) return 0.4
+        return tokenSimilarity(normalize(wanted), normalizedChannel) * 0.4
     }
+
+    /** The artists a line credits, each written so that spacing and a leading "The" do not count. */
+    private fun artistNames(text: String): List<String> =
+        parts(text, ARTIST_SEPARATORS).map { compact(normalize(it).removePrefix("the ")) }.filter { it.isNotEmpty() }
+
+    private fun parts(text: String, separators: String): List<String> =
+        text.replacing(separators, "\n", setOf(RegexOption.IGNORE_CASE)).split("\n")
+
+    private fun compact(text: String): String = text.replace(" ", "")
 
     fun durationSimilarity(wanted: Int, found: Int): Double {
         if (wanted <= 0 || found <= 0) return 0.5

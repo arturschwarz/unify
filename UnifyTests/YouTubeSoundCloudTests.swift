@@ -73,6 +73,33 @@ final class YouTubeSoundCloudTests: XCTestCase {
         XCTAssertNil(TrackMatcher.bestMatch(query, songs: [Music(id: "ytm:track:4", title: "Something Else", subtitle: "Nobody", kind: .track)], videos: []))
     }
 
+    func testMatcherRefusesTheSameTitleByAnotherArtist() {
+        func song(_ id: String, _ title: String, _ artist: String, _ ms: Int) -> Music {
+            Music(id: "ytm:track:\(id)", title: title, subtitle: artist, kind: .track, durationMs: ms)
+        }
+        let gravity = MatchQuery(key: "k", title: "Gravity", artists: "Alexander, LAUTRE.", durationMs: 192_111)
+        let other = song("1", "Gravity", "Alex Alexander", 201_000)
+        XCTAssertNil(TrackMatcher.bestMatch(gravity, songs: [other], videos: []))
+        for right in [song("2", "Gravity", "Alexander & LAUTRE.", 193_000), song("2", "Gravity", "Alexander und LAUTRE.", 193_000),
+                      song("2", "Alexander & LAUTRE. - Gravity", "Tribal Trap", 193_000), song("2", "Alexander | Gravity", "Uploads", 193_000)] {
+            let match = TrackMatcher.bestMatch(gravity, songs: [other], videos: [right])
+            XCTAssertEqual(match?.music.id, right.id, right.title)
+            XCTAssertTrue(TrackMatcher.isCertain(gravity, match), right.title)
+        }
+        XCTAssertEqual(TrackMatcher.searchTexts(gravity), ["Gravity Alexander LAUTRE.", "Gravity Alexander"])
+        // The song's own title, repeated, is no proof of the artist.
+        XCTAssertNil(TrackMatcher.bestMatch(gravity, songs: [], videos: [song("3", "Gravity | Gravity", "Someone", 193_000)]))
+    }
+
+    func testMatcherFindsTheRemixAskedFor() {
+        let query = MatchQuery(key: "k", title: "Singularity - Altare Remix", artists: "REMNANT.exe, Altare", durationMs: 236_000)
+        let original = Music(id: "ytm:track:1", title: "Singularity", subtitle: "REMNANT.exe", kind: .track, durationMs: 236_000)
+        let otherRemix = Music(id: "ytm:track:2", title: "Singularity (Someone Remix)", subtitle: "REMNANT.exe", kind: .track, durationMs: 236_000)
+        let remix = Music(id: "ytm:track:3", title: "REMNANT.exe - Singularity (Altare Remix)", subtitle: "REMNANT.exe", kind: .track, durationMs: 237_000)
+        XCTAssertEqual(TrackMatcher.bestMatch(query, songs: [original, otherRemix], videos: [remix])?.music.id, "ytm:track:3")
+        XCTAssertEqual(TrackMatcher.searchTexts(query).first, "Singularity - Altare Remix REMNANT.exe Altare")
+    }
+
     func testMatcherNormalizesAccentsAndSuffixes() {
         XCTAssertEqual(TrackMatcher.normalize("Beyoncé & Jay-Z"), "beyonce and jay z")
         XCTAssertEqual(TrackMatcher.coreTitle("Song - Remastered 2011"), "Song")

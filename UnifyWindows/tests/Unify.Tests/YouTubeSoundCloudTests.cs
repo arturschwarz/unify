@@ -56,6 +56,35 @@ public class YouTubeSoundCloudTests
     }
 
     [Fact]
+    public void MatcherRefusesTheSameTitleByAnotherArtist()
+    {
+        var gravity = new MatchQuery("k", "Gravity", "Alexander, LAUTRE.", 192_111);
+        Music Of(string id, string title, string artist, int ms) => new("ytm:track:" + id, title, artist, MusicKind.Track, DurationMs: ms);
+        var other = Of("1", "Gravity", "Alex Alexander", 201_000);
+        Assert.Null(TrackMatcher.BestMatch(gravity, [other], []));
+        foreach (var (title, artist) in new[] { ("Gravity", "Alexander & LAUTRE."), ("Gravity", "Alexander und LAUTRE."),
+                     ("Alexander & LAUTRE. - Gravity", "Tribal Trap"), ("Alexander | Gravity", "Uploads") })
+        {
+            var match = TrackMatcher.BestMatch(gravity, [other], [Of("2", title, artist, 193_000)]);
+            Assert.Equal("ytm:track:2", match?.Music.Id);
+            Assert.True(TrackMatcher.IsCertain(gravity, match), title);
+        }
+        Assert.Equal(["Gravity Alexander LAUTRE.", "Gravity Alexander"], TrackMatcher.SearchTexts(gravity));
+        // The song's own title, repeated, is no proof of the artist.
+        Assert.Null(TrackMatcher.BestMatch(gravity, [], [Of("3", "Gravity | Gravity", "Someone", 193_000)]));
+    }
+
+    [Fact]
+    public void MatcherFindsTheRemixAskedFor()
+    {
+        var query = new MatchQuery("k", "Singularity - Altare Remix", "REMNANT.exe, Altare", 236_000);
+        Music Of(string id, string title, int ms) => new("ytm:track:" + id, title, "REMNANT.exe", MusicKind.Track, DurationMs: ms);
+        Assert.Equal("ytm:track:3", TrackMatcher.BestMatch(query, [Of("1", "Singularity", 236_000), Of("2", "Singularity (Someone Remix)", 236_000)],
+            [Of("3", "REMNANT.exe - Singularity (Altare Remix)", 237_000)])?.Music.Id);
+        Assert.Equal("Singularity - Altare Remix REMNANT.exe Altare", TrackMatcher.SearchTexts(query)[0]);
+    }
+
+    [Fact]
     public void MatcherPrefersTheStudioRecording()
     {
         var query = new MatchQuery("spotify:track:x", "Get Lucky (feat. Pharrell Williams)", "Daft Punk, Pharrell Williams", 369_000);
