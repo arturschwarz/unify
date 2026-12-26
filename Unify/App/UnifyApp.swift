@@ -4,6 +4,7 @@ import SwiftUI
 struct UnifyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
+    @AppStorage(Preferences.runsInBackground) private var runsInBackground = true
     private let player = Player.shared
 
     init() {
@@ -21,8 +22,9 @@ struct UnifyApp: App {
         }
         // One header for every page: the window buttons, the search field and the account button.
         .windowToolbarStyle(.unified(showsTitle: false))
-        // Stays after the window is closed, so the music can be controlled without it.
-        MenuBarExtra {
+        // Stays after the window is closed, so the music can be controlled without it, unless turned off in Settings.
+        // Read only: SwiftUI sets the binding at every update, and storing that would bring the next update, without end.
+        MenuBarExtra(isInserted: Binding(get: { runsInBackground }, set: { _ in })) {
             MenuBarPlayer()
                 .environment(model)
                 .environment(player)

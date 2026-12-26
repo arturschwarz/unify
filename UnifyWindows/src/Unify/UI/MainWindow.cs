@@ -231,13 +231,16 @@ public sealed class MainWindow : Window
     protected override void OnClosing(WindowClosingEventArgs args)
     {
         SavePlacement();
-        // Closing puts the window away and keeps the music playing from the system tray.
+        // Closing puts the window away and keeps the music playing from the system tray, unless that is
+        // turned off in Settings: then it quits.
         if (!Quitting && args.CloseReason is not (WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown))
         {
             args.Cancel = true;
             Model.VideoFullScreen = false;
             Hide();
             Showing();
+            // Once this closing is over: quitting closes the window itself.
+            if (!Prefs.RunsInBackground.Value) Dispatcher.UIThread.Post(App.Quit);
         }
         base.OnClosing(args);
     }

@@ -79,10 +79,16 @@ public sealed class App : Application
             icon.ToolTipText = text.Length > 120 ? text[..119] + "…" : text;
         });
         follow.Run();
+        var stay = new Reaction(() =>
+        {
+            icon.IsVisible = Prefs.RunsInBackground.Value;
+            if (!icon.IsVisible) tray.PutAway();
+        });
+        stay.Run();
         desktop.ShutdownRequested += (_, _) => Finish();
         Program.Reopened = () => Dispatcher.UIThread.Post(OpenMain);
-        // Opened by Windows at sign-in, it waits in the tray.
-        if (desktop.Args?.Contains(LaunchAtLogin.Argument) != true) window.Show();
+        // Opened by Windows at sign-in, it waits in the tray, if it has an icon there.
+        if (desktop.Args?.Contains(LaunchAtLogin.Argument) != true || !Prefs.RunsInBackground.Value) window.Show();
 #if WINDOWS
         MediaKeys.Start(window);
 #endif

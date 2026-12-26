@@ -30,6 +30,7 @@ struct SettingsView: View {
     @AppStorage(Preferences.appearance) private var appearance = AppearanceMode.system
     @AppStorage(Preferences.crossfade) private var crossfade = 0.0
     @AppStorage(Preferences.resumeAtLaunch) private var resumeAtLaunch = false
+    @AppStorage(Preferences.runsInBackground) private var runsInBackground = true
     @State private var clearingHistory = false
 
     var body: some View {
@@ -75,6 +76,10 @@ struct SettingsView: View {
             .onChange(of: appearance) { _, mode in mode.apply() }
 
             StartupSettings()
+
+            SettingsGroup(title: "Background", footer: "The music then keeps going when you close the window, and Unify’s icon in the menu bar has the controls. When off, there is no icon, and closing the window quits Unify.") {
+                SettingsToggle("Keep Unify running in the menu bar", isOn: $runsInBackground)
+            }
 
             SettingsGroup(title: "Playback", footer: "Unify always opens on the song you last played, paused where it stopped; resuming plays it on from there by itself. Overlapping fades each song out as the next one fades in, when a song ends by itself. A YouTube Music track with a music video loads it while playing, so the full screen player opens on the video. This uses much more data, even if you never open the player. When off, the button on the cover shows the video.") {
                 SettingsToggle("Resume the last song when Unify opens", isOn: $resumeAtLaunch)

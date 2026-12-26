@@ -79,10 +79,14 @@ public static class SettingsPages
                 Form.Row("Mode", Form.Picker("Mode", () => Look.Appearance.Value, () => new[] { "System", "Light", "Dark" }
                     .Select(mode => new MenuEntry(mode, () => { Look.Appearance.Value = mode; Look.Apply(); }, Checked: Look.Appearance.Value == mode)))),
             ]),
-            Form.Group("Startup", "Unify then starts in the system tray. Windows lists it in Windows Settings › Apps › Startup, where you can turn it off too.", () =>
+            Form.Group("Startup", "Unify then starts in the system tray, or with its window open if it is not kept running there. Windows lists it in Windows Settings › Apps › Startup, where you can turn it off too.", () =>
             [
                 Form.Toggle("Open Unify when you sign in to Windows", () => LaunchAtLogin.IsOn, LaunchAtLogin.Set),
                 LaunchAtLogin.Failure is { } failure ? UI.Text(failure, Fonts.Callout, brush: Look.Secondary, lines: 0) : null,
+            ]),
+            Form.Group("Background", "The music then keeps going when you close the window, and Unify’s icon in the system tray has the controls. When off, there is no icon, and closing the window quits Unify.", () =>
+            [
+                Form.Toggle("Keep Unify running in the system tray", Prefs.RunsInBackground),
             ]),
             Form.Group("Playback", "Unify always opens on the song you last played, paused where it stopped; resuming plays it on from there by itself. Overlapping fades each song out as the next one fades in, when a song ends by itself. A YouTube Music track with a music video loads it while playing, so the full screen player opens on the video. This uses much more data, even if you never open the player. When off, the button on the cover shows the video.", () =>
             [

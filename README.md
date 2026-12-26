@@ -105,7 +105,8 @@ The Mac app's look and features on your Windows PC: the same sidebar, Home page,
 downloads, equalizer, music videos and large player.
 
 - **A mini player in the system tray.** Close the window and the music keeps going. Click Unify's
-  icon in the tray for the song, controls and volume.
+  icon in the tray for the song, controls and volume. Prefer Unify to quit with its window? Turn the
+  tray off in Settings.
 - **Media keys and Windows' own media controls** play, pause and skip.
 - **Your own files.** Add folders of music; new files show up on their own.
 - **Plays where you want it.** Choose the output device right from the player.
@@ -159,7 +160,8 @@ downloads, equalizer, music videos and large player.
 - **Music videos.** Songs that have a video can switch to it with a single click, or open on it
   every time if you prefer.
 - **A mini player in the menu bar** with the song, controls and volume. When a song has a music
-  video, it plays behind the controls. Close the window and the music keeps going from the menu bar.
+  video, it plays behind the controls. Close the window and the music keeps going from the menu bar,
+  or turn that off in Settings and Unify quits with its window.
 - **Picks up where you left off.** Quit mid-song, and next time Unify is waiting at the same spot,
   or plays on right away if you like.
 - **Ready when you log in.** Unify can open by itself when you start your Mac.

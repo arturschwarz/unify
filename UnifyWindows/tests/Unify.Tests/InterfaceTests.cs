@@ -342,4 +342,20 @@ public class InterfaceTests : FolderTest
         await Settle();
         Assert.True(window.IsVisible && Shows("Home"));
     });
+
+    [Fact]
+    public Task ClosingQuitsWhenUnifyIsNotKeptInTheTray() => With(async () =>
+    {
+        Assert.True(Prefs.RunsInBackground.Value);
+        await Click(Named("Settings"));
+        Assert.True(Shows("Keep Unify running in the system tray"));
+        try
+        {
+            Prefs.RunsInBackground.Value = false;
+            await Click(Named("Close"));
+            Assert.True(window.Quitting);
+            Assert.False(window.IsVisible);
+        }
+        finally { Prefs.RunsInBackground.Value = true; }
+    });
 }

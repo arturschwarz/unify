@@ -67,6 +67,8 @@ enum Preferences {
     static let resumeAtLaunch = "player.resumeAtLaunch"
     /// How many seconds the end of a song and the start of the next overlap; 0 for none.
     static let crossfade = "player.crossfade"
+    /// Whether the Mac app stays in the menu bar and plays on when its windows are closed. On unless turned off.
+    static let runsInBackground = "app.runsInBackground"
     /// Whether the introduction shown at the first launch was finished or skipped.
     static let onboardingDone = "onboarding.done"
 }
