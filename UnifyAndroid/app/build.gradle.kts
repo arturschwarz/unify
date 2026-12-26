@@ -7,7 +7,7 @@ plugins {
 }
 
 /** The version shown to people; the same as the Mac and iPhone apps' (MARKETING_VERSION in project.yml). */
-val appVersion = "3.0.0"
+val appVersion = "3.0.1"
 
 /**
  * The release key: `.signing/signing.properties` names the keystore in `.signing/` (`storeFile`) and
