@@ -35,6 +35,8 @@ final class Updater {
     static let repository = "arturschwarz/unify"
     private static let checkInterval: TimeInterval = 6 * 60 * 60
     private static let lastLaunchedKey = "update.lastLaunchedVersion"
+    /// The release downloaded and not installed yet, so that it is still ready after a restart.
+    private static let readyKey = "update.ready"
 
     private(set) var state: UpdateState = .none
     /// The newest version's "What's new", shown once after an update.
@@ -50,13 +52,16 @@ final class Updater {
 
     var currentVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
-    /// Shows the changelog if this launch is the first of a newer version, then checks for updates now
-    /// and every few hours.
+    /// Shows the changelog if this launch is the first of a newer version and the update that waits from
+    /// an earlier one, then checks for updates now and every few hours.
     func start() {
         guard !started else { return }
         started = true
         Task { await showChangelogIfUpdated() }
+        checking = true
         Task {
+            await restore()
+            checking = false
             while true {
                 await check()
                 try? await Task.sleep(for: .seconds(Self.checkInterval))
@@ -64,22 +69,48 @@ final class Updater {
         }
     }
 
+    /// An update downloaded before Unify was quit is ready again, without asking GitHub. What else is left
+    /// of downloads is cleared away.
+    private func restore() async {
+        let defaults = UserDefaults.standard
+        let release = defaults.data(forKey: Self.readyKey).flatMap { try? JSONDecoder().decode(UnifyRelease.self, from: $0) }
+        let folder = AppFiles.cacheFolder("Updates"), current = currentVersion, team = UpdateRules.runningTeam()
+        let app = await Task.detached { Self.keptApp(of: release, in: folder, newerThan: current, team: team) }.value
+        if let release, let app {
+            state = .ready(release, app: app)
+        } else {
+            defaults.removeObject(forKey: Self.readyKey)
+            await Task.detached { try? FileManager.default.removeItem(at: folder) }.value
+        }
+    }
+
+    /// The app of [release] as `prepare` left it in the updates' [folder], if it is newer than the one
+    /// running and still passes the checks: the system may have cleared some of it.
+    nonisolated static func keptApp(of release: UnifyRelease?, in folder: URL, newerThan current: String, team: String?) -> URL? {
+        guard let release, UpdateRules.isNewer(release.version, than: current) else { return nil }
+        let app = folder.appendingPathComponent(release.version, isDirectory: true).appendingPathComponent("Unify.app")
+        do { try UpdateRules.checkSignature(of: app, version: release.version, team: team) } catch { return nil }
+        return app
+    }
+
     // MARK: Checking
 
-    /// Asks GitHub for the latest release. A newer one shows the update button; a check that fails
-    /// (offline, GitHub's limit) changes nothing.
+    /// Asks GitHub for the latest release. A newer one shows the update button, also in place of an older
+    /// one that waits for a restart; a check that fails (offline, GitHub's limit) changes nothing.
     func check() async {
-        switch state {
-        case .downloading, .ready: return
-        case .none, .available, .failed: break
-        }
+        if case .downloading = state { return }
         guard !checking else { return }
         checking = true
         defer { checking = false }
         guard let json = await latestRelease(), let release = UpdateRules.release(from: json),
               UpdateRules.isNewer(release.version, than: currentVersion) else { return }
-        if case .failed(let failed, _) = state, failed == release { return }
-        state = .available(release)
+        switch state {
+        // Started while GitHub was asked.
+        case .downloading: return
+        case .ready(let ready, _) where !UpdateRules.isNewer(release.version, than: ready.version): return
+        case .failed(let failed, _) where failed == release: return
+        case .none, .available, .ready, .failed: state = .available(release)
+        }
     }
 
     /// Checks once, without waiting for it: when a song starts.
@@ -110,9 +141,13 @@ final class Updater {
         case .none, .downloading, .ready: return
         }
         state = .downloading(release, fraction: 0)
-        let folder = AppFiles.cacheFolder("Updates").appendingPathComponent(release.version, isDirectory: true)
+        let updates = AppFiles.cacheFolder("Updates")
+        let folder = updates.appendingPathComponent(release.version, isDirectory: true)
+        UserDefaults.standard.removeObject(forKey: Self.readyKey)
         let team = UpdateRules.runningTeam()
         Task {
+            // An older version that was downloaded and never installed.
+            await Task.detached { try? FileManager.default.removeItem(at: updates) }.value
             do {
                 let app = try await Self.prepare(release, in: folder, team: team) { [weak self] fraction in
                     Task { @MainActor in
@@ -122,6 +157,7 @@ final class Updater {
                 }
                 // Kept for the changelog after the restart, so it need not be asked for again.
                 UserDefaults.standard.set(release.notes, forKey: Self.notesKey(release.version))
+                UserDefaults.standard.set(try? JSONEncoder().encode(release), forKey: Self.readyKey)
                 state = .ready(release, app: app)
             } catch {
                 state = .failed(release, message: error.localizedDescription)
@@ -230,7 +266,6 @@ final class Updater {
         var notes = defaults.string(forKey: Self.notesKey(current))
         if notes == nil, let json = try? await Self.github("releases/tags/v\(current)") { notes = json.string("body") }
         defaults.removeObject(forKey: Self.notesKey(current))
-        try? FileManager.default.removeItem(at: AppFiles.cacheFolder("Updates"))
         guard let notes, let whatsNew = UpdateRules.whatsNew(in: notes, version: current) else { return }
         changelog = (current, whatsNew)
     }

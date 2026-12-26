@@ -20,6 +20,7 @@ import de.arturschwarz.unify.BuildConfig
 import de.arturschwarz.unify.MainActivity
 import de.arturschwarz.unify.R
 import de.arturschwarz.unify.core.Http
+import de.arturschwarz.unify.core.Prefs
 import de.arturschwarz.unify.core.objects
 import de.arturschwarz.unify.core.parseJSONObject
 import de.arturschwarz.unify.core.str
@@ -30,6 +31,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -39,13 +41,14 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /** A release of Unify on GitHub: its version, its notes and the APK to install it from. */
+@Serializable
 data class UnifyRelease(
     val version: String,
     val notes: String,
     val apkURL: String,
     val apkName: String,
     /** The APK's SHA-256, as the release notes give it. */
-    val sha256: String?,
+    val sha256: String? = null,
 )
 
 /** Where an update stands: what the profile picture's badge and the banner in Settings show. */
@@ -81,6 +84,8 @@ class UpdateFailure(message: String) : Exception(message)
 object Updater {
     const val REPOSITORY = "arturschwarz/unify"
     private const val CHECK_INTERVAL = 6 * 60 * 60 * 1000L
+    /** The release downloaded and not installed yet, so that it is still ready after a restart. */
+    private const val READY_KEY = "update.ready"
 
     var state: UpdateState by mutableStateOf(UpdateState.None)
         private set
@@ -106,23 +111,37 @@ object Updater {
 
     private val userAgent: String get() = "Unify/$currentVersion (Android)"
 
-    /** Checks for updates now and every few hours, and lets go of downloads an update has made old. */
+    /** Shows the update that waits from an earlier launch, then checks for updates now and every few hours. */
     fun start(context: Context) {
         if (started) return
         started = true
         this.context = context.applicationContext
+        checking = true
         scope.launch {
-            withContext(Dispatchers.IO) {
-                folder().listFiles()?.forEach { file ->
-                    val version = file.name.removePrefix("Unify-").substringBefore(".apk")
-                    if (!UpdateRules.isNewer(version, currentVersion)) file.delete()
-                }
+            try {
+                restore()
+            } finally {
+                checking = false
             }
             while (true) {
                 check()
                 delay(CHECK_INTERVAL)
             }
         }
+    }
+
+    /**
+     * An update downloaded before Unify was closed is ready again, without asking GitHub. What else is left
+     * of downloads is cleared away.
+     */
+    private suspend fun restore() {
+        val release = Prefs.value(UnifyRelease.serializer(), READY_KEY)
+        val kept = withContext(Dispatchers.IO) {
+            // Where versions up to 3.0.1 kept them.
+            File(context.cacheDir, "Updates").deleteRecursively()
+            (release != null && UpdateRules.isKept(release, apk(release), currentVersion)).also { if (!it) folder().deleteRecursively() }
+        }
+        if (release != null && kept) state = UpdateState.Ready(release, apk(release)) else Prefs.remove(READY_KEY)
     }
 
     /** Checks once, without waiting for it: when Unify comes to the front. */
@@ -132,24 +151,23 @@ object Updater {
 
     // Checking
 
-    /** Asks GitHub for the latest release. A newer one shows the update; a check that fails changes nothing. */
+    /**
+     * Asks GitHub for the latest release. A newer one shows the update, also in place of an older one that
+     * waits for a restart; a check that fails changes nothing.
+     */
     suspend fun check() {
-        when (state) {
-            is UpdateState.Downloading, is UpdateState.Ready, is UpdateState.Installing -> return
-            else -> {}
-        }
-        if (checking) return
+        if (checking || state is UpdateState.Downloading || state is UpdateState.Installing) return
         checking = true
         try {
             val json = latestRelease() ?: return
             val release = UpdateRules.release(json) ?: return
             if (!UpdateRules.isNewer(release.version, currentVersion)) return
-            if ((state as? UpdateState.Failed)?.release == release) return
-            // Downloaded before Unify was closed: ready again.
-            val kept = apk(release)
-            if (kept.isFile && release.sha256 != null && withContext(Dispatchers.IO) { UpdateRules.sha256(kept.inputStream()) } == release.sha256) {
-                state = UpdateState.Ready(release, kept)
-                return
+            when (val current = state) {
+                // Started while GitHub was asked.
+                is UpdateState.Downloading, is UpdateState.Installing -> return
+                is UpdateState.Ready -> if (!UpdateRules.isNewer(release.version, current.release.version)) return
+                is UpdateState.Failed -> if (current.release == release) return
+                is UpdateState.Available, UpdateState.None -> {}
             }
             state = UpdateState.Available(release)
         } finally {
@@ -187,6 +205,7 @@ object Updater {
             else -> return
         }
         state = UpdateState.Downloading(release, 0f)
+        Prefs.remove(READY_KEY)
         scope.launch {
             state = try {
                 val apk = withContext(Dispatchers.IO) {
@@ -196,6 +215,7 @@ object Updater {
                         }
                     }
                 }
+                Prefs.setValue(UnifyRelease.serializer(), READY_KEY, release)
                 UpdateState.Ready(release, apk)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -287,7 +307,8 @@ object Updater {
             .let { if (signing.hasMultipleSigners()) it.toSet() else setOfNotNull(it.lastOrNull()) }
     }
 
-    private fun folder(): File = File(context.cacheDir, "Updates")
+    /** Not in the cache: Android may clear that before the update is installed. */
+    private fun folder(): File = File(context.noBackupFilesDir, "Updates")
 
     private fun apk(release: UnifyRelease): File = File(folder(), "Unify-${release.version}.apk")
 
@@ -458,6 +479,11 @@ object UpdateRules {
         val end = rest.indexOfFirst { it.startsWith("#") || it.startsWith("---") }.let { if (it < 0) rest.size else it }
         return rest.take(end).joinToString("\n").trim().takeIf { it.isNotEmpty() }
     }
+
+    /** Whether [apk] is still the whole download of [release], and newer than version [current]. */
+    fun isKept(release: UnifyRelease, apk: File, current: String): Boolean =
+        isNewer(release.version, current) && release.sha256 != null && apk.isFile &&
+            runCatching { sha256(apk.inputStream()) }.getOrNull() == release.sha256
 
     fun sha256(input: InputStream): String = input.use {
         val digest = MessageDigest.getInstance("SHA-256")

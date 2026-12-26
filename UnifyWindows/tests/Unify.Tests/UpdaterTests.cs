@@ -142,6 +142,26 @@ public class UpdaterTests : FolderTest
         });
     }
 
+    [Fact]
+    public void AnUpdateNotInstalledYetIsStillReadyAtTheNextLaunch()
+    {
+        var release = new UnifyRelease(Updater.CurrentVersion, Notes, "https://example.org/Unify.zip", "Unify.zip") { Sha256 = Sum };
+        var settings = new Settings(() => In("settings.json"));
+        settings.Set("update.ready", release);
+        settings.Flush();
+        Assert.Equal(release, new Settings(() => In("settings.json")).Get<UnifyRelease>("update.ready"));
+
+        Assert.Null(Updater.KeptApp(release, In("updates"), "0.0.1"));
+        var app = Directory.CreateDirectory(In("updates", release.Version, "app", "Unify")).FullName;
+        File.Copy(typeof(App).Assembly.Location, Path.Combine(app, "Unify.dll"));
+        foreach (var (name, text) in new[] { ("Unify.exe", "exe"), ("codec.dll", "codec"), ("files.txt", "Unify.dll\nUnify.exe\ncodec.dll\nfiles.txt\n") }) File.WriteAllText(Path.Combine(app, name), text);
+        Assert.Equal(app, Updater.KeptApp(release, In("updates"), "0.0.1"));
+        // Installed by now, or no longer whole.
+        Assert.Null(Updater.KeptApp(release, In("updates"), Updater.CurrentVersion));
+        File.Delete(Path.Combine(app, "codec.dll"));
+        Assert.Null(Updater.KeptApp(release, In("updates"), "0.0.1"));
+    }
+
     // The swap
 
     private string Folders(string name, params (string File, string Text)[] files)
@@ -202,7 +222,8 @@ public class UpdaterTests : FolderTest
     {
         var release = UpdateRules.Release((await Updater.GitHub("releases/latest")).Json);
         Assert.NotNull(release?.Sha256);
-        Assert.True(Directory.Exists(await Updater.Prepare(release!, In("live"), _ => { })));
+        var app = await Updater.Prepare(release!, In("live", release!.Version), _ => { });
+        Assert.Equal(app, Updater.KeptApp(release, In("live"), "0.0.1"));
     }
 
     [LiveFact]

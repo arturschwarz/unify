@@ -77,6 +77,17 @@ final class UpdaterTests: XCTestCase {
         XCTAssertThrowsError(try UpdateRules.checkSignature(of: other, version: "1.3.0", team: nil))
     }
 
+    func testOnlyANewerUpdateThatIsStillWholeIsKept() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("unify-kept-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let release = try XCTUnwrap(UpdateRules.release(from: answer()))
+        XCTAssertEqual(try JSONDecoder().decode(UnifyRelease.self, from: JSONEncoder().encode(release)), release, "as it is remembered")
+        XCTAssertNil(Updater.keptApp(of: nil, in: folder, newerThan: "1.2.0", team: "JSWVC654Q5"))
+        XCTAssertNil(Updater.keptApp(of: release, in: folder, newerThan: "1.2.0", team: "JSWVC654Q5"), "cleared away by the system")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("1.3.0/Unify.app"), withIntermediateDirectories: true)
+        XCTAssertNil(Updater.keptApp(of: release, in: folder, newerThan: "1.2.0", team: "JSWVC654Q5"), "not whole")
+    }
+
     /// The swap after quitting: the new app takes the old one's place, and the old one is back if the
     /// new one cannot be copied. Run on folders standing in for the apps, with an opener that only
     /// notes what it was given.
@@ -125,13 +136,20 @@ final class UpdaterTests: XCTestCase {
         let latest = try await Updater.github("releases/latest")
         let release = try XCTUnwrap(UpdateRules.release(from: latest))
         XCTAssertNotNil(release.sha256)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("unify-update-test-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let updates = FileManager.default.temporaryDirectory.appendingPathComponent("unify-update-test-\(UUID().uuidString)")
+        let folder = updates.appendingPathComponent(release.version)
+        defer { try? FileManager.default.removeItem(at: updates) }
         let seen = Fractions()
         let app = try await Updater.prepare(release, in: folder, team: "JSWVC654Q5") { seen.add($0) }
         XCTAssertEqual(Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, release.version)
         XCTAssertEqual(seen.last, 1, accuracy: 0.001, "the download's progress reaches the end")
         XCTAssertThrowsError(try UpdateRules.checkSignature(of: app, version: release.version, team: "AAAAAAAAAA"), "another developer's")
+
+        // Not installed right away: still ready at the next launch, until something is missing or it is installed.
+        XCTAssertEqual(Updater.keptApp(of: release, in: updates, newerThan: "1.0.0", team: "JSWVC654Q5")?.path, app.path)
+        XCTAssertNil(Updater.keptApp(of: release, in: updates, newerThan: release.version, team: "JSWVC654Q5"), "installed by now")
+        try FileManager.default.removeItem(at: app.appendingPathComponent("Contents/Info.plist"))
+        XCTAssertNil(Updater.keptApp(of: release, in: updates, newerThan: "1.0.0", team: "JSWVC654Q5"))
     }
 }
 

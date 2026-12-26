@@ -2,6 +2,7 @@ package de.arturschwarz.unify
 
 import de.arturschwarz.unify.app.ArtistReleases
 import de.arturschwarz.unify.app.NewMusicPicks
+import de.arturschwarz.unify.app.UnifyRelease
 import de.arturschwarz.unify.app.UpdateRules
 import de.arturschwarz.unify.core.ListeningHistory
 import de.arturschwarz.unify.core.Music
@@ -528,6 +529,24 @@ class UpdateRulesTest {
         assertTrue(release.apkURL.endsWith("/v2.1.0/Unify-2.1.0.apk"))
         assertEquals(sha.lowercase(), release.sha256)
         assertEquals("- Unify updates itself on **Android** too.", UpdateRules.whatsNew(release.notes, "2.1.0"))
+    }
+
+    @Test
+    fun anUpdateNotInstalledYetIsStillReadyAtTheNextLaunch() {
+        val apk = java.io.File.createTempFile("unify", ".apk").apply { writeText("the update") }
+        try {
+            val release = UpdateRules.release(json())!!.copy(sha256 = UpdateRules.sha256(apk.inputStream()))
+            val text = JsonFormat.encodeToString(UnifyRelease.serializer(), release)
+            assertEquals(release, JsonFormat.decodeFromString(UnifyRelease.serializer(), text))
+            assertTrue(UpdateRules.isKept(release, apk, "2.0.0"))
+            assertFalse("installed by now", UpdateRules.isKept(release, apk, "2.1.0"))
+            apk.writeText("the upd")
+            assertFalse("not whole", UpdateRules.isKept(release, apk, "2.0.0"))
+            apk.delete()
+            assertFalse("gone", UpdateRules.isKept(release, apk, "2.0.0"))
+        } finally {
+            apk.delete()
+        }
     }
 
     @Test

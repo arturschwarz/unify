@@ -33,6 +33,8 @@ public sealed class Updater
     public static readonly Updater Shared = new();
     public const string Repository = "arturschwarz/unify";
     private const string LastLaunchedKey = "update.lastLaunchedVersion";
+    /// The release downloaded and not installed yet, so that it is still ready after a restart.
+    private const string ReadyKey = "update.ready";
     private static readonly TimeSpan CheckInterval = TimeSpan.FromHours(6);
     private static string NotesKey(string version) => "update.notes." + version;
 
@@ -53,34 +55,62 @@ public sealed class Updater
     /// answers 304, which GitHub does not count against the hourly limit for requests without an account; so
     /// asking at every song start costs nothing while there is no new release.
     private (JsonObject Json, string Tag)? latest;
-    /// Clearing away what the last update left; a download waits for it.
+    /// Clearing away what earlier updates left; a download waits for it.
     private Task tidying = Task.CompletedTask;
 
     public static string CurrentVersion { get; } = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0";
     private static string UserAgent => "Unify/" + CurrentVersion;
     private static string Updates => AppFiles.CacheFolder("Updates");
 
-    /// Shows the changelog if this launch is the first of a newer version, then checks for updates now and
-    /// every few hours.
+    /// Shows the changelog if this launch is the first of a newer version and the update that waits from an
+    /// earlier one, then checks for updates now and every few hours.
     public void Start()
     {
         // The releases are for Windows: a development run elsewhere has nothing to update to.
         if (started || AppFiles.Testing || !OperatingSystem.IsWindows()) return;
         started = true;
-        var folder = Updates;
-        tidying = Task.Run(() => Tidy(folder));
         _ = ShowChangelogIfUpdated();
         _ = KeepChecking();
     }
 
     private async Task KeepChecking()
     {
+        checking = true;
+        try { await Restore(); }
+        catch (Exception error) { Log.Note("update kept: " + error.Message); }
+        finally { checking = false; }
         while (true)
         {
             await Check();
             await Task.Delay(CheckInterval);
         }
     }
+
+    /// An update downloaded before Unify was quit is ready again, without asking GitHub. What else is left of
+    /// downloads is cleared away.
+    private async Task Restore()
+    {
+        var (release, folder) = (Settings.Shared.Get<UnifyRelease>(ReadyKey), Updates);
+        if (release is not null && await Task.Run(() => KeptApp(release, folder, CurrentVersion)) is { } app)
+        {
+            State = new UpdateState.Ready(release, app);
+            return;
+        }
+        if (release is not null) Settings.Shared.Set<UnifyRelease>(ReadyKey, null);
+        tidying = Task.Run(() => Tidy(folder));
+    }
+
+    /// The folder of [release]'s app as `Prepare` left it in the updates' [folder], if it is newer than
+    /// [current] and all of its files are still there.
+    internal static string? KeptApp(UnifyRelease release, string folder, string current)
+    {
+        if (!UpdateRules.IsNewer(release.Version, current)) return null;
+        var app = Unpacked(Path.Combine(folder, release.Version));
+        try { UpdateRules.CheckApp(app, release.Version); } catch (Failure) { return null; }
+        return UpdateInstaller.IsWhole(app) ? app : null;
+    }
+
+    private static string Unpacked(string folder) => Path.Combine(folder, "app", "Unify");
 
     /// Removes old downloads. The copy that installed this version may be about to end, and its files with it.
     private static async Task Tidy(string folder)
@@ -95,17 +125,18 @@ public sealed class Updater
 
     // Checking
 
-    /// Asks GitHub for the latest release. A newer one shows the update button; a check that fails (offline,
-    /// GitHub's limit) changes nothing.
+    /// Asks GitHub for the latest release. A newer one shows the update button, also in place of an older one
+    /// that waits for a restart; a check that fails (offline, GitHub's limit) changes nothing.
     public async Task Check()
     {
-        if (checking || state.Peek is UpdateState.Downloading or UpdateState.Ready) return;
+        if (checking || state.Peek is UpdateState.Downloading) return;
         checking = true;
         try
         {
             if (await LatestRelease() is not { } json || UpdateRules.Release(json) is not { } release || !UpdateRules.IsNewer(release.Version, CurrentVersion)) return;
             // A download may have been started meanwhile.
-            if (state.Peek is UpdateState.Downloading or UpdateState.Ready) return;
+            if (state.Peek is UpdateState.Downloading) return;
+            if (state.Peek is UpdateState.Ready ready && !UpdateRules.IsNewer(release.Version, ready.Release.Version)) return;
             if (state.Peek is UpdateState.Failed failed && failed.Release == release) return;
             State = new UpdateState.Available(release);
         }
@@ -152,11 +183,16 @@ public sealed class Updater
         State = new UpdateState.Downloading(release);
         try
         {
+            Settings.Shared.Set<UnifyRelease>(ReadyKey, null);
             await tidying;
-            var folder = Path.Combine(Updates, release.Version);
+            // An older version that was downloaded and never installed.
+            var updates = Updates;
+            await Task.Run(() => Tidy(updates));
+            var folder = Path.Combine(updates, release.Version);
             var app = await Task.Run(() => Prepare(release, folder, share => Dispatcher.UIThread.Post(() => Fraction = share)));
             // Kept for the changelog after the restart, so it need not be asked for again.
             Settings.Shared.Set(NotesKey(release.Version), release.Notes);
+            Settings.Shared.Set(ReadyKey, release);
             State = new UpdateState.Ready(release, app);
         }
         catch (Exception error)
@@ -181,10 +217,9 @@ public sealed class Updater
             AppFiles.TryDelete(package);
             throw new Failure("The download is not the release's own.");
         }
-        var unpacked = Path.Combine(folder, "app");
-        await ZipFile.ExtractToDirectoryAsync(package, unpacked);
+        var app = Unpacked(folder);
+        await ZipFile.ExtractToDirectoryAsync(package, Path.GetDirectoryName(app)!);
         AppFiles.TryDelete(package);
-        var app = Path.Combine(unpacked, "Unify");
         UpdateRules.CheckApp(app, release.Version);
         return app;
     }
@@ -366,6 +401,9 @@ public static class UpdateInstaller
         return names.Where(name => name.Length > 0).Select(name => Path.GetFullPath(Path.Combine(target, name)))
             .Where(file => file.StartsWith(root, StringComparison.OrdinalIgnoreCase)).Select(file => Path.GetRelativePath(target, file));
     }
+
+    /// Whether every file that the version in [folder] came with is there.
+    internal static bool IsWhole(string folder) => Listed(folder).ToList() is { Count: > 0 } names && names.All(name => File.Exists(Path.Combine(folder, name)));
 
     /// Tries for a few seconds: a virus scanner or the old process's last moments may hold a file.
     private static void Patiently(Action act)
