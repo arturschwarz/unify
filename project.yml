@@ -128,6 +128,7 @@ targets:
       # What the car lists, without CarPlay's templates.
       - path: UnifyiOS/CarPlay/CarPlayContent.swift
       - path: UnifyiOS/PageTitles.swift
+      - path: UnifyiOS/CoverPager.swift
       - path: Unify/Core
       - path: Unify/Playback
         excludes:

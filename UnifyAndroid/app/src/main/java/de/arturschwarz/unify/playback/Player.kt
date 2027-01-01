@@ -608,6 +608,16 @@ object Player {
         if (position > 3 || index == 0) seek(0.0) else load(index - 1)
     }
 
+    /** The song Next goes to, and the one before the current one: the covers on either side of it. */
+    val upcoming: Music? get() = index?.let { repeatMode.following(it, queue.size, false) }?.let(queue::getOrNull)
+    val preceding: Music? get() = index?.let { queue.getOrNull(it - 1) }
+
+    /** Plays the song before, also when the current one has played for a while, which Previous starts again. */
+    fun playPreceding() {
+        val index = index ?: return
+        if (index > 0) load(index - 1)
+    }
+
     fun seek(seconds: Double) {
         val index = index
         if (!isLoaded && index != null && (sonos != null || !isLoading)) {

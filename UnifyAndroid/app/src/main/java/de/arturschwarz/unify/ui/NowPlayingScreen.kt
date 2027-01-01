@@ -184,26 +184,22 @@ private fun TopBar() {
     }
 }
 
-/** The video once it can be shown, in its own shape; otherwise the cover. A tap on the video fills the screen with it. */
+/** The video once it can be shown, in its own shape; otherwise the cover. A tap on the video fills the screen with it; a swipe changes the song. */
 @OptIn(UnstableApi::class)
 @Composable
 private fun Picture(width: androidx.compose.ui.unit.Dp, height: androidx.compose.ui.unit.Dp, showsPicture: Boolean, onFullScreen: () -> Unit) {
     val cover = minOf(width, height)
-    Box(contentAlignment = Alignment.Center) {
-        if (!showsPicture) {
-            Box(Modifier.shadow(20.dp, RoundedCornerShape(12.dp))) { Artwork(Player.current?.imageURL, cover, radius = 12.dp) }
-        } else {
-            Box(Modifier.width(width).aspectRatio(MusicVideo.aspect.toFloat()).shadow(20.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))
-                .background(Color.Black).clickable(onClick = onFullScreen), contentAlignment = Alignment.Center) {
-                VideoSurface()
-                if (!MusicVideo.ready) CircularProgressIndicator(color = Color.White)
-                IconButton(onClick = onFullScreen, modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).size(32.dp).clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f))) {
-                    Icon(Symbols.Fullscreen, "Full Screen Video", tint = Color.White, modifier = Modifier.size(20.dp))
-                }
+    CoverPager(cover, width + 48.dp, if (!showsPicture) null else { {
+        Box(Modifier.width(width).aspectRatio(MusicVideo.aspect.toFloat()).shadow(20.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))
+            .background(Color.Black).clickable(onClick = onFullScreen), contentAlignment = Alignment.Center) {
+            VideoSurface()
+            if (!MusicVideo.ready) CircularProgressIndicator(color = Color.White)
+            IconButton(onClick = onFullScreen, modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).size(32.dp).clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.55f))) {
+                Icon(Symbols.Fullscreen, "Full Screen Video", tint = Color.White, modifier = Modifier.size(20.dp))
             }
         }
-    }
+    } })
 }
 
 /** The music video's frames, drawn by the video engine. */

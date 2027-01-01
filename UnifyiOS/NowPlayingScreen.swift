@@ -84,6 +84,12 @@ struct NowPlayingScreen: View {
     private func picture(width: CGFloat, height: CGFloat) -> some View {
         let showsPicture = showsVideo && hasVideo && model.nowPlayingSettled
         let cover = min(width, height)
+        CoverPager(cover: cover, pitch: width + 48) {
+            shownPicture(width: width, cover: cover, showsPicture: showsPicture)
+        }
+    }
+
+    private func shownPicture(width: CGFloat, cover: CGFloat, showsPicture: Bool) -> some View {
         ZStack {
             Artwork(url: player.current?.imageURL, size: cover, cornerRadius: 12)
                 .opacity(showsPicture ? 0 : 1)

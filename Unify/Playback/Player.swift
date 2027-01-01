@@ -571,6 +571,15 @@ final class Player {
         }
     }
 
+    /// The song Next goes to, and the one before the current one: the covers on either side of it.
+    var upcoming: Music? { index.flatMap { repeatMode.following($0, count: queue.count, automatic: false) }.map { queue[$0] } }
+    var preceding: Music? { index.flatMap { $0 > 0 ? queue[$0 - 1] : nil } }
+
+    /// Plays the song before, also when the current one has played for a while, which Previous starts again.
+    func playPreceding() {
+        if let index, index > 0 { load(index - 1) }
+    }
+
     func seek(to seconds: Double) {
         if !isLoaded, let index, sonos != nil || !isLoading {
             resumeAt = (index, seconds)
