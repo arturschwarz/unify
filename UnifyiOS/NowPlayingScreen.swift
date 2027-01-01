@@ -128,13 +128,19 @@ struct NowPlayingScreen: View {
             }
             PlaybackScrubber(compact: false)
             TransportControls(scale: 1.6, showsModes: true)
+            // The iPhone's own buttons set its own volume only.
+            if let room = player.sonosRoom {
+                @Bindable var player = player
+                Slider(value: $player.volume, in: 0...1)
+                    .accessibilityLabel("Volume in \(room.name)")
+            }
         }
     }
 
     private var bottomBar: some View {
         HStack {
-            AirPlayButton(size: 30)
-            Spacer()
+            OutputButton()
+            Spacer(minLength: 12)
             if hasVideo {
                 Button { player.videoChoice = !showsVideo } label: {
                     Image(systemName: showsVideo ? "photo" : "play.rectangle")

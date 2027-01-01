@@ -54,6 +54,12 @@ public sealed class Player
         set
         {
             volume.Value = Math.Clamp(value, 0, 1);
+            // On Sonos it is the room's volume, and this PC's own is kept for when the music comes back.
+            if (sonos is not null)
+            {
+                sonos.SetVolume(volume.Peek);
+                return;
+            }
             // During a crossfade the fade sets the voices' volumes, from this one.
             if (fading is null && Voice is not null) Voice.Volume = (float)volume.Peek;
             Settings.Shared.Set("player.volume", volume.Peek);
@@ -76,7 +82,7 @@ public sealed class Player
     public RepeatMode RepeatMode
     {
         get => repeatMode.Value;
-        set { repeatMode.Value = value; Settings.Shared.Set("player.repeat", value); }
+        set { repeatMode.Value = value; Settings.Shared.Set("player.repeat", value); LineUp(); }
     }
 
     /// With shuffle on, where each song of the queue stood before it was shuffled.
@@ -94,6 +100,17 @@ public sealed class Player
     /// voice, so whatever follows the audio asks for this each time rather than keeping it.
     public AudioVoice? Voice { get; private set; }
     public SignalMeter Meter { get; } = new();
+
+    /// Plays the queue in a Sonos room instead of a voice, while one is chosen.
+    private SonosPlayback? sonos;
+    /// The Sonos room chosen, as it was then.
+    private readonly State<SonosRoom?> chosenRoom = new(null);
+    /// The Sonos room the music plays in, with those grouped with it now; null for this PC.
+    public SonosRoom? SonosRoom => chosenRoom.Value is { } chosen ? Sonos.Shared.Rooms.FirstOrDefault(room => room.Holds(chosen.Id)) ?? chosen : null;
+    /// This PC's volume while the slider has the room's.
+    private double volumeHere;
+    /// Whether the current song is loaded, here or in the Sonos room, and not only shown.
+    private bool IsLoaded => sonos?.Loaded ?? Voice is not null;
 
     private sealed record Standby(int Index, Music Music, AudioVoice Voice, string? VideoId);
 
@@ -138,6 +155,7 @@ public sealed class Player
     {
         if (saved.Current() is not { } music) return;
         generation++;
+        sonos?.Stop();
         Leave();
         isLoading.Value = false;
         queue.Value = saved.Queue;
@@ -217,6 +235,7 @@ public sealed class Player
         if (resumeAt is { } resume && resume.Index == at) resumeAt = (now, resume.Seconds);
         index.Value = now;
         DropStandby();
+        LineUp();
     }
 
     /// Plays [songs] after the current one, after those added before them, and before the rest of the
@@ -239,6 +258,7 @@ public sealed class Player
         queued.Value += tracks.Count;
         // A next song made ready for a crossfade is no longer the next one.
         DropStandby();
+        LineUp();
     }
 
     /// The songs added with Add to Queue still waiting when playback moves from [index] to [position]: counted
@@ -249,27 +269,46 @@ public sealed class Player
     /// song is already loaded or loading, or nothing was restored.
     public void PlayRestored()
     {
-        if (Voice is null && !IsLoading && Index is { } at && at < Queue.Count) Load(at);
+        if (!IsLoaded && !IsLoading && Index is { } at && at < Queue.Count) Load(at);
     }
 
     public void TogglePlayPause()
     {
-        if (IsPlaying) Pause(); else Resume();
+        if (IsPlaying || (sonos is not null && IsLoading)) Pause(); else Resume();
     }
 
     public void Resume()
     {
-        if (Voice is null) { PlayRestored(); return; }
+        if (!IsLoaded) { PlayRestored(); return; }
+        if (sonos is not null)
+        {
+            SetPlaying(true);
+            sonos.Resume();
+            return;
+        }
         // A song that failed or played to the end of the queue starts again.
         if (failed) { Load(Index!.Value, position.Peek); return; }
         if (finished) { finished = false; Seek(0); }
-        Voice.Play();
+        Voice!.Play();
         isPlaying.Value = true;
         timer.Start();
     }
 
     public void Pause()
     {
+        if (sonos is not null)
+        {
+            if (sonos.Loaded) sonos.Pause();
+            else if (IsLoading)
+            {
+                // Not put on yet: it is not, once it is handed over.
+                generation++;
+                isLoading.Value = false;
+                resumeAt = (Index!.Value, position.Peek);
+            }
+            SetPlaying(false);
+            return;
+        }
         EndCrossfade();
         Voice?.Pause();
         isPlaying.Value = false;
@@ -293,12 +332,19 @@ public sealed class Player
 
     public void Seek(double seconds)
     {
-        if (Voice is null)
+        if (!IsLoaded)
         {
             // Not loaded, or on its way: it starts from there.
             if (Index is not { } at) return;
             resumeAt = (at, seconds);
             position.Value = seconds;
+            return;
+        }
+        if (sonos is not null)
+        {
+            position.Value = seconds;
+            seekCount.Value++;
+            sonos.Seek(seconds);
             return;
         }
         EndCrossfade();
@@ -308,7 +354,7 @@ public sealed class Player
         position.Value = seconds;
         seekCount.Value++;
         // A later seek or a new track supersedes this one.
-        Voice.Seek(seconds, () => Reaction.Post(() => { if (attempt == seeks) seeking = false; }));
+        Voice!.Seek(seconds, () => Reaction.Post(() => { if (attempt == seeks) seeking = false; }));
     }
 
     public void Jump(int place) { if (place >= 0 && place < Queue.Count) Load(place); }
@@ -343,8 +389,13 @@ public sealed class Player
         position.Value = from ?? 0;
         duration.Value = music.DurationMs / 1000.0;
         isLoading.Value = true;
-        if (from is { } start) resumeAt = (place, start);
+        if (from is { } start && sonos is null) resumeAt = (place, start);
         OnTrackStarted?.Invoke();
+        if (sonos is { } room)
+        {
+            LoadOn(room, music, place, from ?? 0, attempt);
+            return;
+        }
         // A YouTube Music track's video is the track itself: known before its audio is, so the
         // picture can load alongside.
         if (music.Id.StartsWith(YouTubeIds.Track)) Learn(music.Id[YouTubeIds.Track.Length..], attempt);
@@ -365,19 +416,174 @@ public sealed class Player
             Voice.Play();
             isPlaying.Value = true;
         }
+        catch (Exception error) { NotPlayable(error, place, attempt); }
+    }
+
+    private async void NotPlayable(Exception error, int place, int attempt)
+    {
+        if (attempt != generation) return;
+        isLoading.Value = false;
+        if (sonos is not null) SetPlaying(false);
+        message.Value = error.Message;
+        Log.Note("not playable: " + error.Message);
+        // An unplayable track is skipped. Not when YouTube refuses this connection: the next tracks would be
+        // refused too, each at the cost of more requests. Nor when it is the Sonos server that fails, which is no
+        // fault of the song. Only forward: with Repeat All, a queue of tracks that all fail would go round for ever.
+        if (place + 1 >= Queue.Count || (error as YouTubeFailure)?.Status == YouTubeFailure.BotCheck || (sonos is not null && error is HttpFailure)) return;
+        await Task.Delay(1500);
+        if (attempt == generation) Next();
+    }
+
+    // Sonos
+
+    /// Plays in a Sonos room from now on, or on this PC again (null). The song goes on there from where it is,
+    /// or stays paused.
+    public void PlayOn(SonosRoom? room)
+    {
+        if (room?.Id == SonosRoom?.Id) return;
+        if (room is null) MoveTo(null);
+        else if (Sonos.Shared.Server is { } server) MoveTo(new(room, server, music => SonosAudio.HandOver(music, server)));
+    }
+
+    public void MoveTo(SonosPlayback? playback)
+    {
+        var state = ResumeState();
+        var goesOn = IsPlaying || IsLoading;
+        if (sonos is null) volumeHere = volume.Peek;
+        sonos?.Leave();
+        // The song leaves the voice, or the room before.
+        if (state is not null) Restore(state); else Leave();
+        sonos = playback;
+        chosenRoom.Value = playback?.Room;
+        if (playback is null)
+        {
+            volume.Value = volumeHere;
+            Platform.KeepsRunning = false;
+        }
+        else
+        {
+            playback.OnState = Follow;
+            playback.OnTrouble = trouble =>
+            {
+                message.Value = trouble;
+                if (trouble is not null) SetPlaying(false);
+            };
+            playback.Start();
+        }
+        if (goesOn && Index is { } at) Load(at);
+    }
+
+    /// Stops the Sonos room as Unify quits: nothing would hand it the songs that follow.
+    public void LeaveSonos() => sonos?.Quit();
+
+    private async void LoadOn(SonosPlayback room, Music music, int place, double start, int attempt)
+    {
+        // Quiet at once, as on this PC: the next song may take a moment to be handed over.
+        room.Hush();
+        SetPlaying(false);
+        try
+        {
+            if (await room.Play(music, place, start, () => attempt == generation && room == sonos) is not { } state) return;
+            // Paused, or another song chosen, just as it was put on.
+            if (attempt != generation || room != sonos)
+            {
+                room.Hush();
+                return;
+            }
+            isLoading.Value = false;
+            SetPlaying(true);
+            Follow(state, null);
+            // The slider can have been moved while the song was on its way.
+            if (resumeAt is { } wanted && wanted.Index == place)
+            {
+                resumeAt = null;
+                Seek(wanted.Seconds);
+            }
+            LineUp();
+        }
         catch (Exception error)
         {
-            if (attempt != generation) return;
-            isLoading.Value = false;
-            message.Value = error.Message;
-            Log.Note("not playable: " + error.Message);
-            // An unplayable track is skipped. Not when YouTube refuses this connection: the next tracks would be
-            // refused too, each at the cost of more requests. Only forward: with Repeat All, a queue of tracks
-            // that all fail would go round for ever.
-            if (place + 1 >= Queue.Count || (error as YouTubeFailure)?.Status == YouTubeFailure.BotCheck) return;
-            await Task.Delay(1500);
-            if (attempt == generation) Next();
+            if (room == sonos) NotPlayable(error, place, attempt);
         }
+    }
+
+    /// Hands the Sonos room the songs that follow the current one.
+    private void LineUp()
+    {
+        if (sonos is not { Loaded: true } || Index is not { } place) return;
+        var songs = new List<(int, Music)>();
+        while (songs.Count < SonosPlayback.Ahead && RepeatMode.Following(place, Queue.Count, automatic: true) is { } following)
+        {
+            place = following;
+            songs.Add((place, Queue[place]));
+        }
+        sonos.LineUp(songs);
+    }
+
+    /// Takes over what the Sonos room does: also when it was paused, or its volume changed, from elsewhere.
+    private void Follow(SonosState state, double? loudness)
+    {
+        if (sonos is null) return;
+        if (loudness is { } loud) volume.Value = loud;
+        if (!sonos.Loaded) return;
+        if (state.Session != sonos.Session || state.State is null or "released")
+        {
+            // Something else plays there now; Play takes the room back.
+            sonos.Lost();
+            if (Index is { } at) resumeAt = (at, position.Peek);
+            SetPlaying(false);
+            return;
+        }
+        if (state.Item is { } item && item != sonos.Current?.Id)
+        {
+            // A song lined up before the queue changed has started meanwhile: the right one instead.
+            if (sonos.Advance(item) is not { } entry || entry.Index >= Queue.Count || Queue[entry.Index] != entry.Music)
+            {
+                TrackEnded();
+                return;
+            }
+            queued.Value = QueuedAfter(Queued, Index!.Value, entry.Index);
+            index.Value = entry.Index;
+            message.Value = null;
+            listened = false;
+            videoChoice.Value = null;
+            position.Value = 0;
+            duration.Value = entry.Music.DurationMs / 1000.0;
+            seekCount.Value++;
+            OnTrackStarted?.Invoke();
+            LineUp();
+        }
+        if (state.Duration is > 0) duration.Value = state.Duration.Value;
+        if (state.Position is { } seconds)
+        {
+            // Moved from elsewhere.
+            if (Math.Abs(seconds - position.Peek) > 3) seekCount.Value++;
+            position.Value = seconds;
+        }
+        switch (state.State)
+        {
+            case "playing":
+                SetPlaying(true);
+                CountListening();
+                break;
+            case "paused": SetPlaying(false); break;
+            case "ended":
+                sonos.Lost();
+                SetPlaying(false);
+                TrackEnded();
+                break;
+            case "failed":
+                sonos.Lost();
+                SetPlaying(false);
+                message.Value = "The Sonos speaker could not play this song.";
+                break;
+        }
+    }
+
+    private void SetPlaying(bool playing)
+    {
+        isPlaying.Value = playing;
+        Platform.KeepsRunning = sonos is not null && (playing || isLoading.Peek);
     }
 
     /// Makes [voice] the current track's and follows it.
@@ -404,7 +610,7 @@ public sealed class Player
             finished = true;
             return;
         }
-        if (following != at) { Load(following); return; }
+        if (following != at || sonos is not null) { Load(following); return; }
         // The same song plays again from its start, without loading it anew; it counts as heard again.
         listened = false;
         Seek(0);
@@ -428,12 +634,15 @@ public sealed class Player
         if (voice.Duration > 0) duration.Value = voice.Duration;
         if (!seeking) position.Value = voice.Position;
         ConsiderCrossfade();
-        if (!listened && voice.Playing && position.Peek >= ListenThreshold(duration.Peek) && Current is { } current)
-        {
-            listened = true;
-            OnListened?.Invoke(current, Context);
-        }
+        if (voice.Playing) CountListening();
         if (!isPlaying.Peek && !seeking && fading is null) timer.Stop();
+    }
+
+    private void CountListening()
+    {
+        if (listened || position.Peek < ListenThreshold(duration.Peek) || Current is not { } current) return;
+        listened = true;
+        OnListened?.Invoke(current, Context);
     }
 
     /// How far into a track it counts as heard: ten seconds, or half of a very short one.

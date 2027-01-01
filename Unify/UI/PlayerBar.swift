@@ -45,7 +45,8 @@ struct PlayerBar: View {
 }
 
 /// Chooses the device Unify plays through: the Mac's own choice, or the built-in speakers,
-/// headphones or any other output, for Unify alone. Grey while it follows the Mac, lime otherwise.
+/// headphones or any other output, for Unify alone, or a Sonos room. Grey while it follows the Mac,
+/// lime otherwise.
 struct OutputButton: View {
     @Environment(Player.self) private var player
     var size: CGFloat = 22
@@ -54,24 +55,27 @@ struct OutputButton: View {
         let outputs = AudioOutputs.shared
         let mac = outputs.devices.first { $0.id == outputs.systemDefault }
         let current = player.outputDevice.flatMap { id in outputs.devices.first { $0.id == id } } ?? mac
+        let room = player.sonosRoom
+        let name = room?.name ?? current?.name
         Menu {
             Toggle(mac.map { "Same as the Mac (\($0.name))" } ?? "Same as the Mac", isOn: Binding(
-                get: { player.outputDevice == nil },
-                set: { if $0 { player.outputDevice = nil } }
+                get: { room == nil && player.outputDevice == nil },
+                set: { if $0 { choose(nil) } }
             ))
             Divider()
             ForEach(outputs.devices) { device in
                 Toggle(isOn: Binding(
-                    get: { player.outputDevice == device.id },
-                    set: { if $0 { player.outputDevice = device.id } }
+                    get: { room == nil && player.outputDevice == device.id },
+                    set: { if $0 { choose(device.id) } }
                 )) {
                     Label(device.name, systemImage: device.symbol)
                 }
             }
+            SonosRoomChoices()
         } label: {
-            Image(systemName: current?.symbol ?? "speaker.wave.2")
+            Image(systemName: room != nil ? "hifispeaker.2" : current?.symbol ?? "speaker.wave.2")
                 .font(.system(size: size * 0.6, weight: .medium))
-                .foregroundStyle(player.outputDevice == nil ? Color.secondary : Theme.ink)
+                .foregroundStyle(room == nil && player.outputDevice == nil ? Color.secondary : Theme.ink)
                 .frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
@@ -79,8 +83,13 @@ struct OutputButton: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Play Through: \(current?.name ?? "the Mac’s output")")
+        .help("Play Through: \(name ?? "the Mac’s output")")
         .accessibilityLabel("Play Through")
-        .accessibilityValue(current?.name ?? "")
+        .accessibilityValue(name ?? "")
+    }
+
+    private func choose(_ device: String?) {
+        player.outputDevice = device
+        player.play(on: nil)
     }
 }

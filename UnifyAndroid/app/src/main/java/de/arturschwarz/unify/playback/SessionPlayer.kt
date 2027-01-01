@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.SimpleBasePlayer
@@ -14,6 +15,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import de.arturschwarz.unify.core.Music
 import de.arturschwarz.unify.core.MusicKind
 import de.arturschwarz.unify.core.MusicSource
+import kotlin.math.roundToInt
 import androidx.media3.common.Player as MediaPlayer
 
 /**
@@ -43,11 +45,16 @@ class SessionPlayer(private val requests: SessionRequests) : SimpleBasePlayer(Lo
             COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, COMMAND_SEEK_TO_NEXT,
             COMMAND_SEEK_TO_MEDIA_ITEM, COMMAND_SEEK_TO_DEFAULT_POSITION, COMMAND_SET_SHUFFLE_MODE, COMMAND_SET_REPEAT_MODE,
             COMMAND_GET_CURRENT_MEDIA_ITEM, COMMAND_GET_TIMELINE, COMMAND_GET_METADATA, COMMAND_SET_MEDIA_ITEM,
-            COMMAND_CHANGE_MEDIA_ITEMS, COMMAND_GET_AUDIO_ATTRIBUTES, COMMAND_RELEASE,
-        ).build()
+            COMMAND_CHANGE_MEDIA_ITEMS, COMMAND_GET_AUDIO_ATTRIBUTES, COMMAND_RELEASE, COMMAND_GET_DEVICE_VOLUME,
+        ).apply {
+            // On Sonos the phone's volume buttons set the room's volume.
+            if (Player.sonosRoom != null) addAll(COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS, COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS)
+        }.build()
         val builder = State.Builder()
             .setAvailableCommands(commands)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build())
+            .setDeviceInfo(if (Player.sonosRoom != null) REMOTE else DeviceInfo.UNKNOWN)
+            .setDeviceVolume(if (Player.sonosRoom != null) (Player.sonosVolume * 100).roundToInt() else 0)
             .setShuffleModeEnabled(Player.isShuffled)
             .setRepeatMode(when (Player.repeatMode) {
                 RepeatMode.off -> REPEAT_MODE_OFF
@@ -78,7 +85,8 @@ class SessionPlayer(private val requests: SessionRequests) : SimpleBasePlayer(Lo
         val playWhenReady = Player.isPlaying || Player.isLoading
         val state = when {
             Player.isLoading -> STATE_BUFFERING
-            Player.engine.currentMediaItem == null -> if (Player.message != null) STATE_IDLE else STATE_READY
+            !Player.isLoaded -> if (Player.message != null) STATE_IDLE else STATE_READY
+            Player.sonosRoom != null -> STATE_READY
             Player.engine.playbackState == MediaPlayer.STATE_BUFFERING -> STATE_BUFFERING
             Player.engine.playbackState == MediaPlayer.STATE_ENDED -> STATE_ENDED
             else -> STATE_READY
@@ -86,7 +94,7 @@ class SessionPlayer(private val requests: SessionRequests) : SimpleBasePlayer(Lo
         return builder
             .setPlaylist(items)
             .setCurrentMediaItemIndex(index - from)
-            .setContentPositionMs { if (Player.engine.currentMediaItem != null) Player.engine.currentPosition else (Player.position * 1000).toLong() }
+            .setContentPositionMs { Player.positionMs }
             .setPlayWhenReady(playWhenReady, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setPlaybackState(state)
             .setIsLoading(Player.isLoading)
@@ -103,6 +111,15 @@ class SessionPlayer(private val requests: SessionRequests) : SimpleBasePlayer(Lo
         if (playWhenReady) Player.play() else Player.pause()
         return Futures.immediateVoidFuture()
     }
+
+    override fun handleSetDeviceVolume(deviceVolume: Int, flags: Int): ListenableFuture<*> {
+        Player.setRoomVolume(deviceVolume / 100f)
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> = handleSetDeviceVolume((Player.sonosVolume * 100).roundToInt() + VOLUME_STEP, flags)
+
+    override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> = handleSetDeviceVolume((Player.sonosVolume * 100).roundToInt() - VOLUME_STEP, flags)
 
     override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
 
@@ -163,6 +180,9 @@ class SessionPlayer(private val requests: SessionRequests) : SimpleBasePlayer(Lo
 
     companion object {
         const val WINDOW = 400
+        /** How much one press of a volume button changes a Sonos room's volume, of 100. */
+        private const val VOLUME_STEP = 2
+        private val REMOTE = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMinVolume(0).setMaxVolume(100).build()
 
         /** [music] as the session and the car list it, with its cover served by this app. */
         fun mediaItem(music: Music, mediaId: String, playable: Boolean, browsable: Boolean = false, group: String? = null,

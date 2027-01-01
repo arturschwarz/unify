@@ -18,19 +18,25 @@ import de.arturschwarz.unify.youtube.YouTubeFailure
 import de.arturschwarz.unify.youtube.YouTubeMedia
 import de.arturschwarz.unify.youtube.YouTubeMusic
 import de.arturschwarz.unify.youtube.YouTubeStream
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.future.asCompletableFuture
-import okhttp3.Call
-import okhttp3.Request
-import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.io.RandomAccessFile
 import java.util.concurrent.ExecutionException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.future.asCompletableFuture
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.Call
+import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Reads a YouTube video's audio or picture. The address is resolved through the player endpoint, then
@@ -132,7 +138,48 @@ class YouTubeMediaReader(val videoID: String, val media: YouTubeMedia = YouTubeM
         }
     }
 
+    /**
+     * The same file sooner, for when nothing plays before all of it is here: some of YouTube's servers send
+     * each connection little more than a song needs to play. When the first piece takes longer than [patience]
+     * milliseconds, several read side by side; otherwise one does, which is as fast and asks YouTube for less.
+     * What they are refused is left to [download].
+     */
+    suspend fun downloadQuickly(file: File, patience: Long = 1500) {
+        val (current, length) = runInterruptible(Dispatchers.IO) { resolved() }
+        try {
+            RandomAccessFile(file, "rw").use { output ->
+                output.setLength(0)
+                suspend fun read(start: Long) = runInterruptible(Dispatchers.IO) {
+                    var offset = start
+                    val end = minOf(start + QUICK_RANGE_BYTES, length)
+                    while (offset < end) {
+                        val data = open(offset, end - 1, current).use { it.body?.bytes() } ?: ByteArray(0)
+                        if (data.isEmpty() || data.size > end - offset) throw YouTubeFailure("The audio ended early.")
+                        synchronized(output) {
+                            output.seek(offset)
+                            output.write(data)
+                        }
+                        offset += data.size
+                    }
+                }
+                val began = System.currentTimeMillis()
+                read(0)
+                val connections = Semaphore(if (System.currentTimeMillis() - began > patience) QUICK_CONNECTIONS else 1)
+                coroutineScope {
+                    for (start in QUICK_RANGE_BYTES until length step QUICK_RANGE_BYTES) launch { connections.withPermit { read(start) } }
+                }
+            }
+            return
+        } catch (failure: HttpFailure) {
+            if (failure.status !in REFUSED) throw failure
+            Log.i(TAG, "audio server answered ${failure.status} to ranges side by side")
+        }
+        runInterruptible(Dispatchers.IO) { download(file) {} }
+    }
+
     companion object {
+        private const val QUICK_RANGE_BYTES = 300_000L
+        private const val QUICK_CONNECTIONS = 6
         const val TAG = "UnifyPlayback"
         /** The CDN serves ranges of about a megabyte at full speed and slows down larger ones. */
         const val RANGE_BYTES = 900_000L

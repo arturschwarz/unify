@@ -179,6 +179,11 @@ final class Player {
     @ObservationIgnored private var listened = false
     var volume: Float = UserDefaults.standard.object(forKey: "player.volume") as? Float ?? 0.8 {
         didSet {
+            // On Sonos it is the room's volume, and this device's own is kept for when the music comes back.
+            if let sonos {
+                if !takingVolume { sonos.setVolume(volume) }
+                return
+            }
             // During a crossfade the fade sets the players' volumes, from this one.
             if fading == nil { engine.volume = volume }
             UserDefaults.standard.set(volume, forKey: "player.volume")
@@ -202,6 +207,7 @@ final class Player {
             #if os(iOS)
             updateModes()
             #endif
+            lineUp()
         }
     }
 
@@ -219,6 +225,19 @@ final class Player {
     /// The player of the current track. A crossfade hands the current track to another player, so
     /// whatever follows the audio asks for this each time rather than keeping it.
     @ObservationIgnored private(set) var engine = Player.makeEngine()
+    /// Plays the queue in a Sonos room instead of `engine`, while one is chosen.
+    @ObservationIgnored private var sonos: SonosPlayback?
+    /// The Sonos room chosen, as it was then.
+    private var chosenRoom: SonosRoom?
+    /// The Sonos room the music plays in, with those grouped with it now; nil for this device.
+    var sonosRoom: SonosRoom? {
+        chosenRoom.map { chosen in Sonos.shared.rooms.first { $0.holds(chosen.id) } ?? chosen }
+    }
+    /// Set while the room's own volume is taken over, so it is not sent back.
+    @ObservationIgnored private var takingVolume = false
+    @ObservationIgnored private let keepAlive = SonosKeepAlive()
+    /// Whether the current song is loaded, here or in the Sonos room, and not only shown.
+    private var isLoaded: Bool { sonos.map(\.loaded) ?? (engine.currentItem != nil) }
     /// Counts the crossfades that gave the current track a new `engine`, so views that hold on to the
     /// player (the AirPlay picker) take the new one.
     private(set) var engineChanges = 0
@@ -284,7 +303,11 @@ final class Player {
             if let saved = PlaybackResume.read(from: resumeFile) { restore(saved) }
             #if os(macOS)
             terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.saveResume() }
+                MainActor.assumeIsolated {
+                    self?.saveResume()
+                    // Without the app there is nobody to choose the next song.
+                    self?.sonos?.stop(quitting: true)
+                }
             }
             #else
             // An iPhone app is ended without notice once in the background: it is kept on the way there.
@@ -330,6 +353,8 @@ final class Player {
         loader = nil
         engine.pause()
         engine.replaceCurrentItem(with: nil)
+        sonos?.stop()
+        if sonos != nil { setPlaying(false) }
         queue = saved.queue
         index = saved.index
         context = saved.context
@@ -426,6 +451,7 @@ final class Player {
         if resumeAt?.index == index { resumeAt?.index = now }
         self.index = now
         dropStandby()
+        lineUp()
         #if os(iOS)
         updateNowPlaying()
         #endif
@@ -450,6 +476,7 @@ final class Player {
         queued += tracks.count
         // A next song made ready for a crossfade is no longer the next one.
         dropStandby()
+        lineUp()
     }
 
     /// Counts down the songs added with Add to Queue as playback moves on to them; going anywhere
@@ -468,17 +495,43 @@ final class Player {
     /// Plays the song restored from the last launch, from where it stopped. Nothing happens if a
     /// song is already loaded or loading, or nothing was restored.
     func playRestored() {
-        guard engine.currentItem == nil, !isLoading, let index, queue.indices.contains(index) else { return }
+        guard !isLoaded, !isLoading, let index, queue.indices.contains(index) else { return }
         load(index)
     }
 
     func togglePlayPause() {
-        if engine.currentItem == nil {
-            if let index { load(index) }
+        if sonos != nil {
+            if isPlaying || isLoading { pause() } else { resume() }
+        } else if engine.currentItem == nil || engine.timeControlStatus == .paused {
+            resume()
+        } else {
+            pause()
+        }
+    }
+
+    private func resume() {
+        guard isLoaded else {
+            if let index, sonos == nil || !isLoading { load(index) }
             return
         }
-        if engine.timeControlStatus == .paused {
+        if let sonos {
+            setPlaying(true)
+            sonos.resume()
+        } else {
             engine.play()
+        }
+    }
+
+    private func pause() {
+        if let sonos {
+            if isLoading, !sonos.loaded, let index {
+                // Not put on yet: it is not, once it is handed over.
+                generation += 1
+                isLoading = false
+                resumeAt = (index, position)
+            }
+            setPlaying(false)
+            if sonos.loaded { sonos.pause() }
         } else {
             endCrossfade()
             engine.pause()
@@ -498,7 +551,7 @@ final class Player {
             isPlaying = false
             return
         }
-        if following == index {
+        if following == index, sonos == nil {
             // The same item plays again from its start, without loading it anew; it counts as heard again.
             listened = false
             seek(to: 0)
@@ -519,9 +572,15 @@ final class Player {
     }
 
     func seek(to seconds: Double) {
-        if engine.currentItem == nil, let index, !isLoading {
+        if !isLoaded, let index, sonos != nil || !isLoading {
             resumeAt = (index, seconds)
             position = seconds
+            updateNowPlaying()
+            return
+        }
+        if let sonos {
+            position = seconds
+            sonos.seek(to: seconds)
             updateNowPlaying()
             return
         }
@@ -576,6 +635,10 @@ final class Player {
         engine.volume = volume
         updateNowPlaying()
         let music = queue[position]
+        if let sonos {
+            load(music, at: position, from: startAt ?? 0, on: sonos, attempt: attempt)
+            return
+        }
         // A YouTube Music track's video is the track itself: known before its audio is, so the
         // picture can load alongside.
         if music.id.hasPrefix(YouTubeIDs.track) { learn(videoID: String(music.id.dropFirst(YouTubeIDs.track.count)), attempt: attempt) }
@@ -607,18 +670,162 @@ final class Player {
                 engine.play()
                 updateNowPlaying()
             } catch {
-                guard attempt == generation else { return }
-                isLoading = false
-                message = error.localizedDescription
-                // An unplayable track is skipped, as a playlist would be in the Android app. Not when YouTube refuses
-                // this connection: the next tracks would be refused too, each at the cost of more requests.
-                // Only forward: with Repeat All, a queue of tracks that all fail would go round for ever.
-                if position + 1 < queue.count, (error as? YouTubeFailure)?.status != YouTubeFailure.botCheck {
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    if attempt == generation { next() }
-                }
+                await notPlayable(error, at: position, attempt: attempt)
             }
         }
+    }
+
+    private func notPlayable(_ error: Error, at position: Int, attempt: Int) async {
+        guard attempt == generation else { return }
+        isLoading = false
+        if sonos != nil { setPlaying(false) }
+        message = error.localizedDescription
+        // An unplayable track is skipped, as a playlist would be in the Android app. Not when YouTube refuses
+        // this connection: the next tracks would be refused too, each at the cost of more requests. Nor when
+        // it is the Sonos server that fails, which is no fault of the song.
+        // Only forward: with Repeat All, a queue of tracks that all fail would go round for ever.
+        if position + 1 < queue.count, (error as? YouTubeFailure)?.status != YouTubeFailure.botCheck, sonos == nil || !(error is HTTPFailure) {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if attempt == generation { next() }
+        }
+    }
+
+    // MARK: Sonos
+
+    /// Plays in a Sonos room from now on, or on this device again (nil). The song goes on there from
+    /// where it is, or stays paused.
+    func play(on room: SonosRoom?) {
+        guard room?.id != sonosRoom?.id else { return }
+        guard let room else { return move(to: nil) }
+        guard let server = Sonos.shared.server else { return }
+        move(to: SonosPlayback(room: room, server: server))
+    }
+
+    func move(to playback: SonosPlayback?) {
+        let state = resumeState
+        let goesOn = isPlaying || isLoading
+        sonos?.leave()
+        // The song leaves `engine`, or the room before.
+        if let state { restore(state) } else { engine.pause() }
+        sonos = playback
+        chosenRoom = playback?.room
+        setPlaying(false)
+        if let playback {
+            playback.onState = { [weak self] state, volume in self?.follow(state, volume: volume) }
+            playback.onTrouble = { [weak self] trouble in
+                guard let self else { return }
+                self.message = trouble
+                if trouble != nil, self.isPlaying { self.setPlaying(false) }
+            }
+        } else {
+            volume = UserDefaults.standard.object(forKey: "player.volume") as? Float ?? 0.8
+        }
+        if goesOn, let index { load(index) }
+    }
+
+    private func load(_ music: Music, at position: Int, from start: Double, on sonos: SonosPlayback, attempt: Int) {
+        // Quiet at once, as on this device: the next song may take a moment to be handed over.
+        sonos.hush()
+        setPlaying(false)
+        Task { [self] in
+            do {
+                // The slider can have been moved while the song was on its way.
+                let state = try await sonos.play(music, index: position, at: start) {
+                    attempt == self.generation && sonos === self.sonos
+                }
+                guard let state else { return }
+                // Paused, or another song chosen, just as it was put on.
+                guard attempt == generation, sonos === self.sonos else { return sonos.hush() }
+                isLoading = false
+                setPlaying(true)
+                follow(state, volume: nil)
+                if let moved = resumeAt, moved.index == position {
+                    resumeAt = nil
+                    seek(to: moved.seconds)
+                }
+                lineUp()
+            } catch {
+                guard sonos === self.sonos else { return }
+                await notPlayable(error, at: position, attempt: attempt)
+            }
+        }
+    }
+
+    /// Hands the Sonos room the songs that follow the current one.
+    private func lineUp() {
+        guard let sonos, sonos.loaded, var place = index else { return }
+        var songs: [(index: Int, music: Music)] = []
+        while songs.count < SonosPlayback.ahead, let following = repeatMode.following(place, count: queue.count, automatic: true) {
+            songs.append((following, queue[following]))
+            place = following
+        }
+        sonos.lineUp(songs)
+    }
+
+    /// Takes over what the Sonos room does: also when it was paused, or its volume changed, from elsewhere.
+    private func follow(_ state: SonosState, volume: Float?) {
+        guard let sonos else { return }
+        if let volume, volume != self.volume {
+            takingVolume = true
+            self.volume = volume
+            takingVolume = false
+        }
+        guard sonos.loaded else { return }
+        guard state.session == sonos.session, let phase = state.state, phase != .released else {
+            // Something else plays there now; Play takes the room back.
+            sonos.lost()
+            if let index { resumeAt = (index, position) }
+            setPlaying(false)
+            return
+        }
+        if let item = state.item, item != sonos.current?.id {
+            guard let entry = sonos.advance(to: item), queue.indices.contains(entry.index), queue[entry.index] == entry.music else {
+                // A song lined up before the queue changed has started meanwhile: the right one instead.
+                trackEnded()
+                return
+            }
+            moveQueued(to: entry.index)
+            index = entry.index
+            message = nil
+            listened = false
+            videoChoice = nil
+            onTrackStarted?()
+            lineUp()
+            position = 0
+            duration = Double(entry.music.durationMs) / 1000
+            updateNowPlaying()
+        }
+        if let told = state.duration, told > 0, told != duration { duration = told }
+        if let told = state.position {
+            // Moved from elsewhere: the system's own clock for the song would not know.
+            let moved = abs(told - position) > 3
+            position = told
+            if moved { updateNowPlaying() }
+        }
+        switch phase {
+        case .playing:
+            setPlaying(true)
+            countListening()
+        case .paused:
+            setPlaying(false)
+        case .ended:
+            sonos.lost()
+            setPlaying(false)
+            trackEnded()
+        case .failed:
+            sonos.lost()
+            setPlaying(false)
+            message = "The Sonos speaker could not play this song."
+        case .loading, .released:
+            break
+        }
+    }
+
+    private func setPlaying(_ playing: Bool) {
+        keepAlive.set(sonos != nil && (playing || isLoading))
+        guard isPlaying != playing else { return }
+        isPlaying = playing
+        updateNowPlaying()
     }
 
     private func learn(videoID id: String, attempt: Int) {
@@ -636,10 +843,13 @@ final class Player {
         }
         if !seeking { position = time.seconds }
         considerCrossfade()
-        if !listened, engine.timeControlStatus == .playing, position >= Self.listenThreshold(duration: duration), let current {
-            listened = true
-            onListened?(current, context)
-        }
+        if engine.timeControlStatus == .playing { countListening() }
+    }
+
+    private func countListening() {
+        guard !listened, position >= Self.listenThreshold(duration: duration), let current else { return }
+        listened = true
+        onListened?(current, context)
     }
 
     /// How far into a track it counts as heard: ten seconds, or half of a very short one.
@@ -830,14 +1040,11 @@ final class Player {
     private func setUpRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if self.engine.currentItem == nil { self.togglePlayPause() } else { self.engine.play() }
-            }
+            MainActor.assumeIsolated { self?.resume() }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            MainActor.assumeIsolated { self?.engine.pause() }
+            MainActor.assumeIsolated { self?.pause() }
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in

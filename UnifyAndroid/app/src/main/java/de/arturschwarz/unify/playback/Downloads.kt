@@ -114,7 +114,10 @@ class NoRecording(title: String) : Exception("No YouTube Music recording matches
 
 /** Puts one song's audio in a file: YouTube Music tracks are read like playback reads them; SoundCloud files are copied or joined. */
 object TrackDownloader {
-    suspend fun download(music: Music, folder: File, progress: (Double) -> Unit): DownloadedTrack {
+    suspend fun download(music: Music, folder: File, progress: (Double) -> Unit): DownloadedTrack = download(music, folder, false, progress)
+
+    /** [quickly] reads YouTube's audio over several connections, for a song that is waited for. */
+    suspend fun download(music: Music, folder: File, quickly: Boolean, progress: (Double) -> Unit): DownloadedTrack {
         val name = fileName(music.id)
         if (music.id.startsWith(SoundCloudIDs.TRACK)) {
             val id = music.id.removePrefix(SoundCloudIDs.TRACK).toLongOrNull() ?: throw SoundCloudFailure("This item cannot be downloaded.")
@@ -135,7 +138,8 @@ object TrackDownloader {
         val file = File(folder, "$name.m4a")
         val partial = File(folder, "$name.m4a.part")
         try {
-            runInterruptible(Dispatchers.IO) { YouTubeMediaReader(videoID).download(partial, progress) }
+            val reader = YouTubeMediaReader(videoID)
+            if (quickly) reader.downloadQuickly(partial) else runInterruptible(Dispatchers.IO) { reader.download(partial, progress) }
             file.delete()
             partial.renameTo(file)
         } finally {

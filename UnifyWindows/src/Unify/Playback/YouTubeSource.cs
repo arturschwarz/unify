@@ -1,3 +1,4 @@
+using System.Diagnostics;
 namespace Unify;
 
 /// A YouTube Music stream as a file to read. The address is resolved through the player endpoint, then read in
@@ -101,6 +102,44 @@ public sealed class YouTubeSource : RangedSource
         var length = next.ContentLength > 0 ? next.ContentLength : await ReadLength(next).ConfigureAwait(false);
         if (length != Length) throw new YouTubeFailure("The replacement stream is a different file.");
         stream = next;
+    }
+
+    private const int QuickRangeBytes = 300_000, QuickConnections = 6;
+
+    /// The same file sooner, for when nothing plays before all of it is here: some of YouTube's servers send each
+    /// connection little more than a song needs to play. When the first piece takes longer than [patience] seconds,
+    /// several read side by side; otherwise one does, which is as fast and asks YouTube for less. What they are
+    /// refused is left to `Download`.
+    public async Task DownloadQuickly(string file, CancellationToken cancel, double patience = 1.5)
+    {
+        var current = stream;
+        try
+        {
+            using var output = File.OpenHandle(file, FileMode.Create, FileAccess.Write);
+            var ranges = Enumerable.Range(0, (int)((Length + QuickRangeBytes - 1) / QuickRangeBytes)).Select(at => (long)at * QuickRangeBytes);
+            var clock = Stopwatch.StartNew();
+            await Read(0, cancel).ConfigureAwait(false);
+            var connections = clock.Elapsed.TotalSeconds > patience ? QuickConnections : 1;
+            await Parallel.ForEachAsync(ranges.Skip(1), new ParallelOptions { MaxDegreeOfParallelism = connections, CancellationToken = cancel }, Read).ConfigureAwait(false);
+            return;
+
+            async ValueTask Read(long start, CancellationToken stop)
+            {
+                var end = Math.Min(start + QuickRangeBytes, Length);
+                while (start < end)
+                {
+                    var data = (await Http.Data(Request(current, start, end), "YouTube audio", stop).ConfigureAwait(false)).Data;
+                    if (data.Length == 0 || data.Length > end - start) throw new YouTubeFailure("The audio ended early.");
+                    RandomAccess.Write(output, data, start);
+                    start += data.Length;
+                }
+            }
+        }
+        catch (HttpFailure failure) when (failure.Status is { } status && Refused.Contains(status))
+        {
+            Log.Note($"media server answered {status} to ranges side by side");
+        }
+        await Download(file, _ => { }, cancel).ConfigureAwait(false);
     }
 
     /// Reads the whole file into [file], in the same bounded ranges and with the same fallback to another client

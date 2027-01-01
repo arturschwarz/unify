@@ -130,7 +130,8 @@ struct NoRecording: LocalizedError {
 /// are read like playback reads them; SoundCloud MP3 files are copied, and HLS is joined into one
 /// file: an MP3 stream of its segments, or the fragmented MP4 of its initialisation and fragments.
 enum TrackDownloader {
-    static func download(_ music: Music, into folder: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> DownloadedTrack {
+    /// [quickly] reads YouTube's audio over several connections, for a song that is waited for.
+    static func download(_ music: Music, into folder: URL, quickly: Bool = false, progress: @escaping @Sendable (Double) -> Void) async throws -> DownloadedTrack {
         let name = fileName(music.id)
         if music.id.hasPrefix(SoundCloudIDs.track), let id = Int64(music.id.dropFirst(SoundCloudIDs.track.count)) {
             let stream = try await SoundCloud.shared.stream(id)
@@ -158,7 +159,8 @@ enum TrackDownloader {
         let file = folder.appendingPathComponent(name + ".m4a")
         let partial = file.appendingPathExtension("part")
         defer { try? FileManager.default.removeItem(at: partial) }
-        try await YouTubeResourceLoader(videoID: videoID).download(to: partial, progress: progress)
+        let loader = YouTubeResourceLoader(videoID: videoID)
+        if quickly { try await loader.downloadQuickly(to: partial) } else { try await loader.download(to: partial, progress: progress) }
         try? FileManager.default.removeItem(at: file)
         try FileManager.default.moveItem(at: partial, to: file)
         return DownloadedTrack(file: file.lastPathComponent, bytes: size(of: file), videoID: videoID)

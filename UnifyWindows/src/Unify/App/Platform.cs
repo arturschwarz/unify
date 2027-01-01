@@ -76,9 +76,26 @@ public static class Platform
         {
             if (awake == value) return;
             awake = value;
-            // ES_CONTINUOUS, with ES_DISPLAY_REQUIRED and ES_SYSTEM_REQUIRED while it lasts.
-            if (OperatingSystem.IsWindows()) SetThreadExecutionState(value ? 0x80000003 : 0x80000000);
+            Ask();
         }
+    }
+
+    private static bool running;
+    /// Keeps the PC from falling asleep, its screen aside, while the music plays on Sonos: nothing sounds here to keep it up.
+    public static bool KeepsRunning
+    {
+        set
+        {
+            if (running == value) return;
+            running = value;
+            Ask();
+        }
+    }
+
+    /// ES_CONTINUOUS, with ES_SYSTEM_REQUIRED and ES_DISPLAY_REQUIRED as needed.
+    private static void Ask()
+    {
+        if (OperatingSystem.IsWindows()) SetThreadExecutionState(awake ? 0x80000003 : running ? 0x80000001 : 0x80000000);
     }
 
     [DllImport("kernel32")] private static extern uint SetThreadExecutionState(uint flags);

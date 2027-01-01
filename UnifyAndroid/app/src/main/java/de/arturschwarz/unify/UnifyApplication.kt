@@ -16,6 +16,7 @@ import de.arturschwarz.unify.app.AppModel
 import de.arturschwarz.unify.core.Unify
 import de.arturschwarz.unify.playback.DownloadNotification
 import de.arturschwarz.unify.playback.Player
+import de.arturschwarz.unify.playback.Sonos
 
 class UnifyApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
@@ -27,7 +28,12 @@ class UnifyApplication : Application(), ImageLoaderFactory {
         DownloadNotification.start(this)
         // The phone may end the app without notice once it is in the background: the song is kept on the way there.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStop(owner: LifecycleOwner) = Player.saveResume()
+            override fun onStart(owner: LifecycleOwner) = Sonos.look()
+
+            override fun onStop(owner: LifecycleOwner) {
+                Player.saveResume()
+                Sonos.rest()
+            }
         })
     }
 

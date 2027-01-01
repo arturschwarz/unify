@@ -193,18 +193,41 @@ public static class PlayerControls
     }
 
     /// Chooses the device Unify plays through: the PC's own choice, or the built-in speakers, headphones or any
-    /// other output, for Unify alone. Grey while it follows the PC, lime otherwise.
+    /// other output, for Unify alone, or a Sonos room. Grey while it follows the PC, lime otherwise.
     public static Control Output(double size = 22)
     {
         var palette = Look.Current;
         var outputs = AudioOutputs.Shared;
         var icon = new Icon("speaker.wave", size * 0.6);
         Pressable button = null!;
-        button = Buttons.Symbol(icon, "", () => Menus.Drop(button, outputs.Devices.Select(device => (MenuEntry?)new MenuEntry(device.Name,
-                () => Player.OutputDevice = device.Name, Checked: Player.OutputDevice == device.Name, Icon: device.Symbol)).Prepend(null)
-            .Prepend(new MenuEntry(outputs.SystemDefault is { } name ? $"Same as the PC ({name})" : "Same as the PC", () => Player.OutputDevice = null, Checked: Player.OutputDevice is null))), size);
+        void Here(string? device)
+        {
+            Player.OutputDevice = device;
+            Player.PlayOn(null);
+        }
+        IEnumerable<MenuEntry?> Entries()
+        {
+            var room = Player.SonosRoom;
+            yield return new(outputs.SystemDefault is { } name ? $"Same as the PC ({name})" : "Same as the PC", () => Here(null), Checked: room is null && Player.OutputDevice is null);
+            yield return null;
+            foreach (var device in outputs.Devices)
+                yield return new(device.Name, () => Here(device.Name), Checked: room is null && Player.OutputDevice == device.Name, Icon: device.Symbol);
+            // The room playing stays listed while the server cannot be asked.
+            var rooms = Sonos.Shared.Rooms.ToList();
+            if (room is not null && rooms.All(other => other.Id != room.Id)) rooms.Add(room);
+            if (rooms.Count > 0) yield return null;
+            foreach (var other in rooms) yield return new(other.Name, () => Player.PlayOn(other), Checked: other.Id == room?.Id, Icon: "hifispeaker");
+        }
+        button = Buttons.Symbol(icon, "", () => Menus.Drop(button, Entries()), size);
         return button.Track(_ =>
         {
+            if (Player.SonosRoom is { } room)
+            {
+                icon.Symbol = "hifispeaker";
+                icon.Ink(palette.Ink);
+                button.Tip("Play Through: " + room.Name);
+                return;
+            }
             var current = Player.OutputDevice ?? outputs.SystemDefault;
             icon.Symbol = current is null ? "speaker.wave" : new AudioOutput(current).Symbol;
             icon.Ink(Player.OutputDevice is null ? palette.Secondary : palette.Ink);

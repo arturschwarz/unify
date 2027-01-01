@@ -100,7 +100,10 @@ public sealed class NoRecording(string title) : Failure($"No YouTube Music recor
 /// file: an MP3 stream of its segments, or the fragmented MP4 of its initialisation and fragments.
 public static class TrackDownloader
 {
-    public static Task<DownloadedTrack> Download(Music music, string folder, Action<double> progress, CancellationToken cancel) => Task.Run(async () =>
+    public static Task<DownloadedTrack> Download(Music music, string folder, Action<double> progress, CancellationToken cancel) => Download(music, folder, false, progress, cancel);
+
+    /// [quickly] reads YouTube's audio over several connections, for a song that is waited for.
+    public static Task<DownloadedTrack> Download(Music music, string folder, bool quickly, Action<double> progress, CancellationToken cancel) => Task.Run(async () =>
     {
         var name = FileName(music.Id);
         if (music.Id.StartsWith(SoundCloudIds.Track) && long.TryParse(music.Id[SoundCloudIds.Track.Length..], out var id))
@@ -116,7 +119,7 @@ public static class TrackDownloader
         return await Write(name + ".m4a", videoId, async part =>
         {
             using var source = await YouTubeSource.Open(videoId);
-            await source.Download(part, progress, cancel);
+            if (quickly) await source.DownloadQuickly(part, cancel); else await source.Download(part, progress, cancel);
         });
 
         async Task<DownloadedTrack> Write(string file, string? video, Func<string, Task> read)

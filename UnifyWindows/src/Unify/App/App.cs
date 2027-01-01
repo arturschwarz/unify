@@ -93,6 +93,7 @@ public sealed class App : Application
         MediaKeys.Start(window);
 #endif
         FollowVideo();
+        Sonos.Shared.Look();
         _ = Start();
     }
 
@@ -121,6 +122,7 @@ public sealed class App : Application
         window.Quitting = true;
         window.SavePlacement();
         Player.Shared.SaveResume();
+        Player.Shared.LeaveSonos();
         Settings.Shared.Flush();
     }
 

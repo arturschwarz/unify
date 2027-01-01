@@ -33,6 +33,8 @@ object Http {
         .callTimeout(60, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        // Plain HTTP is only for the Sonos server at home, which has a client of its own (see the network security configuration).
+        .addInterceptor { chain -> if (chain.request().isHttps) chain.proceed(chain.request()) else throw IOException("Not over HTTPS.") }
         .addInterceptor(Redirects)
         .build()
 

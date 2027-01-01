@@ -45,7 +45,7 @@ public static class MediaKeys
         var player = Player.Shared;
         switch (button)
         {
-            case SystemMediaTransportControlsButton.Play: if (!player.IsPlaying) player.TogglePlayPause(); break;
+            case SystemMediaTransportControlsButton.Play: if (!player.IsPlaying) player.Resume(); break;
             case SystemMediaTransportControlsButton.Pause or SystemMediaTransportControlsButton.Stop: player.Pause(); break;
             case SystemMediaTransportControlsButton.Next: player.Next(); break;
             case SystemMediaTransportControlsButton.Previous: player.Previous(); break;

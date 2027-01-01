@@ -1,0 +1,27 @@
+services:
+  unify-sonos:
+    build: .
+    image: unify-sonos
+    container_name: unify-sonos
+    restart: unless-stopped
+    # Finding the speakers needs the home network itself, not one of Docker's.
+    network_mode: host
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PORT: ${PORT:-8674}
+      # How much of the disk the songs may take.
+      CACHE_GB: ${CACHE_GB:-4}
+      # Only when the speakers are not found by themselves: the address of one of them.
+      SONOS_SPEAKERS: ${SONOS_SPEAKERS:-}
+    volumes:
+      - data:/data
+    logging:
+      options:
+        max-size: 5m
+        max-file: "3"
+
+volumes:
+  data:

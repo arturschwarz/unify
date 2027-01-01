@@ -13,6 +13,8 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
     static let scheme = "unify-ytm"
     /// The CDN serves ranges of about a megabyte at full speed and slows down larger ones.
     static let rangeBytes: Int64 = 900_000
+    static let quickRangeBytes: Int64 = 300_000
+    static let quickConnections = 6
     /// Enough of the file's start to hold its `moov` and its `sidx` (a fragment for every ten seconds).
     static let headBytes: Int64 = 65_536
     /// The bytes read at the start of the first fragment for its `moof`, and how many fragments'
@@ -152,6 +154,52 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 if attempts >= 3 { throw failure }
                 current = try await replace(current)
             }
+        }
+    }
+
+    /// The same file sooner, for when nothing plays before all of it is here: some of YouTube's servers send
+    /// each connection little more than a song needs to play. When the first piece takes longer than [patience],
+    /// several read side by side; otherwise one does, which is as fast and asks YouTube for less. What they are
+    /// refused is left to `download`.
+    func downloadQuickly(to file: URL, patience: TimeInterval = 1.5) async throws {
+        let resolved = try await resolved()
+        let stream = lock.locked { self.stream } ?? resolved.stream
+        do {
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try await withThrowingTaskGroup(of: (Int64, Data).self) { group in
+                var starts = stride(from: Int64(0), to: resolved.total, by: Int(Self.quickRangeBytes)).makeIterator()
+                func readNext() {
+                    guard let start = starts.next() else { return }
+                    let end = min(start + Self.quickRangeBytes, resolved.total)
+                    group.addTask {
+                        var data = Data()
+                        while start + Int64(data.count) < end {
+                            try Task.checkCancellation()
+                            let more = try await self.fetch(stream, from: start + Int64(data.count), through: end - 1)
+                            if more.isEmpty { throw YouTubeFailure(message: "The audio ended early.") }
+                            data += more
+                        }
+                        return (start, data)
+                    }
+                }
+                let began = Date()
+                var isFirst = true
+                readNext()
+                while let (start, data) = try await group.next() {
+                    try handle.seek(toOffset: UInt64(start))
+                    try handle.write(contentsOf: FragmentedMP4.apply(resolved.patches, to: data, at: start))
+                    if isFirst, Date().timeIntervalSince(began) > patience {
+                        for _ in 1..<Self.quickConnections { readNext() }
+                    }
+                    isFirst = false
+                    readNext()
+                }
+            }
+        } catch let failure as HTTPFailure where failure.status.map(Self.refused.contains) == true {
+            Self.log.notice("audio server answered \(failure.status ?? 0) to ranges side by side")
+            try await download(to: file)
         }
     }
 

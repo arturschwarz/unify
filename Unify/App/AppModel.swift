@@ -316,6 +316,8 @@ final class AppModel {
     @ObservationIgnored private var started = false
 
     func start() async {
+        // Looks for the rooms from now on, so the player lists them the first time it is asked.
+        _ = Sonos.shared
         guard !started else { return }
         started = true
         Player.shared.onListened = { [history] track, context in history.record(track, context: context) }

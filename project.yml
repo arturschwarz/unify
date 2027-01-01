@@ -42,6 +42,10 @@ targets:
         LSApplicationCategoryType: public.app-category.music
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSPrincipalClass: NSApplication
+        # The Sonos server at home, which has no certificate.
+        NSAppTransportSecurity: {NSAllowsLocalNetworking: true}
+        NSLocalNetworkUsageDescription: Unify looks for your Sonos speakers and plays on them.
+        NSBonjourServices: [_unify-sonos._tcp]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.arturschwarz.unify
@@ -88,6 +92,10 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         ITSAppUsesNonExemptEncryption: false
+        # The Sonos server at home, which has no certificate.
+        NSAppTransportSecurity: {NSAllowsLocalNetworking: true}
+        NSLocalNetworkUsageDescription: Unify looks for your Sonos speakers and plays on them.
+        NSBonjourServices: [_unify-sonos._tcp]
         # SwiftUI makes the iPhone's window; CarPlay's screen is a scene of its own.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true

@@ -74,6 +74,9 @@ object Symbols {
     val SkipNext: ImageVector @Composable get() = symbol(R.drawable.sym_skip_next_filled)
     val SkipPrevious: ImageVector @Composable get() = symbol(R.drawable.sym_skip_previous_filled)
     val SmartDisplay: ImageVector @Composable get() = symbol(R.drawable.sym_smart_display)
+    /** A Sonos room to play in. */
+    val Smartphone: ImageVector @Composable get() = symbol(R.drawable.sym_smartphone)
+    val SpeakerGroup: ImageVector @Composable get() = symbol(R.drawable.sym_speaker_group)
     val Tune: ImageVector @Composable get() = symbol(R.drawable.sym_tune)
     val Warning: ImageVector @Composable get() = symbol(R.drawable.sym_warning)
 

@@ -6,6 +6,21 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.media.MediaRouter2
+import androidx.compose.foundation.layout.heightIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.transformWhile
+import androidx.compose.runtime.snapshotFlow
+import de.arturschwarz.unify.playback.SonosRoom
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.rememberScrollState
+import android.media.AudioManager
+import android.media.AudioDeviceInfo
+import android.media.AudioDeviceCallback
+import android.media.AudioAttributes
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
@@ -75,12 +90,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import kotlinx.coroutines.flow.transformWhile
-import androidx.compose.runtime.snapshotFlow
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,6 +114,7 @@ import de.arturschwarz.unify.core.formatDuration
 import de.arturschwarz.unify.playback.MusicVideo
 import de.arturschwarz.unify.playback.Player
 import de.arturschwarz.unify.playback.RepeatMode
+import de.arturschwarz.unify.playback.Sonos
 import de.arturschwarz.unify.playback.VideoPreference
 import kotlinx.coroutines.delay
 
@@ -326,17 +342,121 @@ fun TransportControls(scale: Float, showsModes: Boolean = false) {
 
 @Composable
 private fun BottomBar(hasVideo: Boolean, showsVideo: Boolean, showingQueue: Boolean, onVideo: () -> Unit, onQueue: () -> Unit) {
-    val context = LocalContext.current
     val palette = Theme.palette
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { showOutputSwitcher(context) }) { Icon(Symbols.Headphones, "Play On") }
-        Spacer(Modifier.weight(1f))
+        Box(Modifier.weight(1f)) { OutputButton() }
         if (hasVideo) {
             IconButton(onClick = onVideo) { Icon(if (showsVideo) Symbols.Image else Symbols.SmartDisplay, if (showsVideo) "Show the Cover" else "Show the Video") }
         }
         IconButton(onClick = onQueue) { Icon(Symbols.QueueMusic, "Up Next", tint = if (showingQueue) palette.ink else palette.text) }
     }
 }
+
+/**
+ * Shows where the music plays, and chooses it: the phone, headphones, a Cast device or a Sonos room, all in one sheet.
+ * Without a Sonos room a tap opens the system's own list right away.
+ */
+@Composable
+private fun OutputButton() {
+    val context = LocalContext.current
+    val palette = Theme.palette
+    val playing = Player.sonosRoom
+    // The room playing stays listed while the server cannot be asked.
+    val rooms = Sonos.rooms + listOfNotNull(playing?.takeIf { room -> Sonos.rooms.none { it.id == room.id } })
+    var choosing by remember { mutableStateOf(false) }
+    val name = playing?.name ?: connectedOutput(context) ?: "This phone"
+    val tint = if (playing == null) palette.text else palette.ink
+    Row(Modifier.clip(CircleShape).clickable(role = Role.Button) { if (rooms.isEmpty()) showOutputSwitcher(context) else choosing = true }
+        .heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (playing == null) Symbols.Headphones else Symbols.SpeakerGroup, "Play On", tint = tint)
+        Text(name, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 8.dp))
+    }
+    if (choosing && rooms.isNotEmpty()) OutputSheet(rooms, playing) { choosing = false }
+}
+
+/** Every place the music can play. Cast devices are in the system's list, which the second row opens. */
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OutputSheet(rooms: List<SonosRoom>, playing: SonosRoom?, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state = rememberModalBottomSheetState()
+    val connected = connectedOutput(context)
+    fun choose(action: () -> Unit) {
+        action()
+        scope.launch { state.hide() }.invokeOnCompletion { onDismiss() }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            Text("Play on", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp))
+            OutputRow(connected ?: "This phone", if (connected == null) Symbols.Smartphone else Symbols.Headphones, playing == null) {
+                choose { Player.playOn(null) }
+            }
+            OutputRow("Headphones & other devices", Symbols.Headphones, chosen = null) {
+                // What is chosen there is an output of the phone.
+                choose {
+                    Player.playOn(null)
+                    showOutputSwitcher(context)
+                }
+            }
+            Text("Sonos", style = MaterialTheme.typography.titleSmall, color = Theme.palette.secondary,
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 4.dp))
+            for (room in rooms) OutputRow(room.name, Symbols.SpeakerGroup, room.id == playing?.id) { choose { Player.playOn(room) } }
+        }
+    }
+}
+
+/** One place to play; [chosen] is null for a row that only leads on. */
+@Composable
+private fun OutputRow(name: String, icon: ImageVector, chosen: Boolean?, onClick: () -> Unit) {
+    val palette = Theme.palette
+    ListItem(
+        headlineContent = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (chosen == true) palette.ink else palette.text) },
+        leadingContent = { Icon(icon, null, tint = if (chosen == true) palette.ink else palette.text) },
+        trailingContent = if (chosen == true) { { Icon(Symbols.Check, null, tint = palette.ink) } } else null,
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = if (chosen == null) Modifier.clickable(onClick = onClick) else Modifier.selectable(chosen, role = Role.RadioButton, onClick = onClick),
+    )
+}
+
+/** The headphones or speaker connected to the phone that its music goes to, if any; Android tells from version 13. */
+@Composable
+private fun connectedOutput(context: Context): String? {
+    fun now(): String? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        val music = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+        return context.getSystemService(AudioManager::class.java).getAudioDevicesForAttributes(music).firstNotNullOfOrNull {
+            when (it.type) {
+                // A plug has no name of its own.
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Headphones"
+                in CONNECTED_OUTPUTS -> it.productName?.toString()?.ifBlank { null }
+                else -> null
+            }
+        }
+    }
+    var name by remember { mutableStateOf(now()) }
+    DisposableEffect(context) {
+        val audio = context.getSystemService(AudioManager::class.java)
+        val changes = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) { name = now() }
+            override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) { name = now() }
+        }
+        audio.registerAudioDeviceCallback(changes, null)
+        onDispose { audio.unregisterAudioDeviceCallback(changes) }
+    }
+    // Another of the connected ones may have been chosen in the system's list, which was in front.
+    val focused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) {
+        name = now()
+        delay(1000)
+        name = now()
+    }
+    return name
+}
+
+private val CONNECTED_OUTPUTS = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+    AudioDeviceInfo.TYPE_HEARING_AID, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE)
 
 /** The system's choice of where the sound plays: the phone, headphones, a speaker or a Cast device. */
 fun showOutputSwitcher(context: Context) {

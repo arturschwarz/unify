@@ -33,7 +33,7 @@ is open. Unify reads nothing from your web browsers.
 
 ## What the services receive
 
-Unify connects from your Mac or iPhone directly to the services below, without any server in between. Each
+Unify connects from your Mac or iPhone directly to the services below, without any server of ours in between. Each
 service handles what it receives under its own privacy policy.
 
 **Spotify** ([privacy policy](https://www.spotify.com/legal/privacy-policy/))
@@ -70,6 +70,13 @@ service handles what it receives under its own privacy policy.
 - When Unify starts, and every six hours while it runs, it asks GitHub for the latest release of
   Unify. The request carries only Unify's version. When you choose to update, the new version is
   downloaded from GitHub. GitHub sees your IP address, as any website does.
+
+**Your own Sonos server**, only if you run one
+- To find it, Unify asks your home network whether there is one. The question stays in that network.
+- The songs you play on a Sonos speaker, with their title, artist, album and cover address. They go to the
+  computer you run the server on and from there to your speakers, over your home network and without
+  encryption. The speakers load the cover from the service's image server. The server keeps the songs it was
+  handed until it needs the space. It never receives your sign-ins.
 
 Signing in to YouTube Music, SoundCloud or Spotify with Google happens on the service's own sign-in
 page, in a browser window inside Unify. Unify does not see the password you type there.

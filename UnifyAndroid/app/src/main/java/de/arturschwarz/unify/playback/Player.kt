@@ -8,6 +8,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,6 +26,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import de.arturschwarz.unify.core.AppFiles
 import de.arturschwarz.unify.core.DEVICE_NAME
+import de.arturschwarz.unify.core.HttpFailure
 import de.arturschwarz.unify.core.Music
 import de.arturschwarz.unify.core.MusicKind
 import de.arturschwarz.unify.core.Prefs
@@ -248,6 +250,28 @@ object Player {
     lateinit var engine: ExoPlayer
         private set
 
+    /** Plays the queue in a Sonos room instead of [engine], while one is chosen. */
+    private var sonos: SonosPlayback? = null
+    /** The Sonos room chosen, as it was then. */
+    private var chosenRoom: SonosRoom? by mutableStateOf(null)
+    /** The Sonos room the music plays in, with those grouped with it now; null for this phone. */
+    val sonosRoom: SonosRoom? get() = chosenRoom?.let { chosen -> Sonos.rooms.firstOrNull { it.holds(chosen.id) } ?: chosen }
+    /** The Sonos room's volume, from 0 to 1. This phone's own is the system's. */
+    var sonosVolume: Float by mutableFloatStateOf(0f)
+        private set
+    /** When Sonos last told the position. */
+    private var sonosTold = 0L
+    private val awake = SonosAwake()
+    /** Whether the current song is loaded, here or in the Sonos room, and not only shown. */
+    val isLoaded: Boolean get() = sonos?.loaded ?: (engine.currentMediaItem != null)
+    /** Where the song is now, more finely than [position] tells. */
+    val positionMs: Long
+        get() = when {
+            sonos != null -> (position * 1000).toLong() + if (isPlaying) android.os.SystemClock.elapsedRealtime() - sonosTold else 0
+            engine.currentMediaItem != null -> engine.currentPosition
+            else -> (position * 1000).toLong()
+        }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var started = false
     private var listened = false
@@ -285,7 +309,7 @@ object Player {
         ContextCompat.registerReceiver(Unify.context, object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 // Headphones out: the music stops rather than coming out of the speaker.
-                if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) pause()
+                if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && sonos == null) pause()
             }
         }, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
         ticker = scope.launch {
@@ -329,6 +353,8 @@ object Player {
         dropStandby()
         engine.stop()
         engine.clearMediaItems()
+        sonos?.stop()
+        awake.set(false)
         queue = saved.queue
         index = saved.index
         context = saved.context
@@ -450,6 +476,7 @@ object Player {
         resumeAt?.let { if (it.first == index) resumeAt = now to it.second }
         this.index = now
         dropStandby()
+        lineUp()
         changed()
     }
 
@@ -470,6 +497,7 @@ object Player {
         queue = queue.subList(0, place) + tracks + queue.subList(place, queue.size)
         queued += tracks.size
         dropStandby()
+        lineUp()
         changed()
     }
 
@@ -481,11 +509,18 @@ object Player {
     /** Plays the song restored from the last launch, from where it stopped. */
     fun playRestored() {
         val index = index ?: return
-        if (engine.currentMediaItem != null || isLoading || index !in queue.indices) return
+        if (isLoaded || isLoading || index !in queue.indices) return
         load(index)
     }
 
     fun play() {
+        sonos?.let { sonos ->
+            if (sonos.loaded) {
+                showPlaying(true)
+                sonos.resume()
+            } else if (!isLoading) index?.let(::load)
+            return
+        }
         if (engine.currentMediaItem == null) {
             index?.let(::load)
             return
@@ -496,6 +531,19 @@ object Player {
     }
 
     fun pause() {
+        sonos?.let { sonos ->
+            if (sonos.loaded) sonos.pause()
+            else if (isLoading) {
+                // Not put on yet: it is not, once it is handed over.
+                generation++
+                isLoading = false
+                index?.let { resumeAt = it to position }
+            }
+            showPlaying(false)
+            saveResume()
+            changed()
+            return
+        }
         if (engine.currentMediaItem == null && isLoading) {
             // Paused before the song could start: it is not started once it is ready.
             generation++
@@ -512,6 +560,7 @@ object Player {
 
     fun togglePlayPause() {
         if (isLoading) return pause()
+        if (sonos != null) return if (isPlaying) pause() else play()
         if (engine.currentMediaItem == null) {
             index?.let(::load)
             return
@@ -528,6 +577,7 @@ object Player {
     fun setRepeat(mode: RepeatMode) {
         repeatMode = mode
         Prefs.setString("player.repeat", mode.name)
+        lineUp()
         changed()
     }
 
@@ -542,7 +592,7 @@ object Player {
             changed()
             return
         }
-        if (following == index) {
+        if (following == index && sonos == null) {
             // The same item plays again from its start, without loading it anew; it counts as heard again.
             listened = false
             seek(0.0)
@@ -560,9 +610,15 @@ object Player {
 
     fun seek(seconds: Double) {
         val index = index
-        if (engine.currentMediaItem == null && index != null && !isLoading) {
+        if (!isLoaded && index != null && (sonos != null || !isLoading)) {
             resumeAt = index to seconds
             position = seconds
+            changed()
+            return
+        }
+        sonos?.let {
+            told(seconds)
+            it.seek(seconds)
             changed()
             return
         }
@@ -605,6 +661,10 @@ object Player {
         engine.volume = volume
         changed()
         val music = queue[position]
+        sonos?.let {
+            load(music, position, startAt ?: 0.0, it, attempt)
+            return
+        }
         // A YouTube Music track's video is the track itself: known before its audio is, so the picture can load alongside.
         if (music.id.startsWith(YouTubeIDs.TRACK)) learn(music.id.removePrefix(YouTubeIDs.TRACK), attempt)
         loadJob?.cancel()
@@ -622,19 +682,180 @@ object Player {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (attempt != generation) return@launch
-                isLoading = false
-                isPlaying = false
-                message = error.message ?: "This track could not be played."
-                changed()
-                // An unplayable track is skipped. Not when YouTube refuses this connection: the next tracks
-                // would be refused too. Only forward: with Repeat All, a queue that all fails would go round for ever.
-                if (position + 1 < queue.size && (error as? YouTubeFailure)?.status != YouTubeFailure.BOT_CHECK) {
-                    delay(1500)
-                    if (attempt == generation) next()
-                }
+                notPlayable(error, position, attempt)
             }
         }
+    }
+
+    private suspend fun notPlayable(error: Exception, position: Int, attempt: Int) {
+        if (attempt != generation) return
+        isLoading = false
+        showPlaying(false)
+        message = error.message ?: "This track could not be played."
+        changed()
+        // An unplayable track is skipped. Not when YouTube refuses this connection: the next tracks
+        // would be refused too. Nor when it is the Sonos server that fails, which is no fault of the song.
+        // Only forward: with Repeat All, a queue that all fails would go round for ever.
+        if (position + 1 < queue.size && (error as? YouTubeFailure)?.status != YouTubeFailure.BOT_CHECK && (sonos == null || error !is HttpFailure)) {
+            delay(1500)
+            if (attempt == generation) next()
+        }
+    }
+
+    // Sonos
+
+    /** Plays in a Sonos room from now on, or on this phone again (null). The song goes on there from where it is, or stays paused. */
+    fun playOn(room: SonosRoom?) {
+        if (room?.id == sonosRoom?.id) return
+        if (room == null) return moveTo(null)
+        val server = Sonos.server ?: return
+        moveTo(SonosPlayback(room, server) { SonosAudio.handOver(it, server) })
+    }
+
+    fun moveTo(playback: SonosPlayback?) {
+        val state = resumeState
+        val goesOn = isPlaying || isLoading
+        sonos?.leave()
+        // The song leaves the engine, or the room before.
+        if (state != null) restore(state) else engine.pause()
+        awake.set(false)
+        sonos = playback
+        chosenRoom = playback?.room
+        if (playback != null) {
+            releaseFocus()
+            playback.onState = ::follow
+            playback.onTrouble = { trouble ->
+                message = trouble
+                if (trouble != null) showPlaying(false)
+                changed()
+            }
+            playback.start()
+        }
+        changed()
+        if (goesOn) index?.let(::load)
+    }
+
+    /** Sets the Sonos room's volume, from 0 to 1. */
+    fun setRoomVolume(volume: Float) {
+        val sonos = sonos ?: return
+        sonosVolume = volume.coerceIn(0f, 1f)
+        sonos.setVolume(sonosVolume)
+        changed()
+    }
+
+    private fun load(music: Music, position: Int, start: Double, sonos: SonosPlayback, attempt: Int) {
+        // Quiet at once, as on this phone: the next song may take a moment to be handed over.
+        sonos.hush()
+        showPlaying(false)
+        awake.set(true)
+        loadJob?.cancel()
+        // Not cancelled by the next load: a song already put on has to be taken off again.
+        scope.launch {
+            try {
+                val state = sonos.play(music, position, start) { attempt == generation && sonos === this@Player.sonos } ?: return@launch
+                // Paused, or another song chosen, just as it was put on.
+                if (attempt != generation || sonos !== this@Player.sonos) return@launch sonos.hush()
+                isLoading = false
+                showPlaying(true)
+                follow(state, null)
+                // The slider can have been moved while the song was on its way.
+                resumeAt?.let { (place, seconds) ->
+                    if (place == position) {
+                        resumeAt = null
+                        seek(seconds)
+                    }
+                }
+                lineUp()
+                saveResume()
+                changed()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (sonos === this@Player.sonos) notPlayable(error, position, attempt)
+            }
+        }
+    }
+
+    /** Hands the Sonos room the songs that follow the current one. */
+    private fun lineUp() {
+        val sonos = sonos?.takeIf { it.loaded } ?: return
+        var place = index ?: return
+        val songs = ArrayList<Pair<Int, Music>>()
+        while (songs.size < SonosPlayback.AHEAD) {
+            place = repeatMode.following(place, queue.size, true) ?: break
+            songs.add(place to queue[place])
+        }
+        sonos.lineUp(songs)
+    }
+
+    /** Takes over what the Sonos room does: also when it was paused, or its volume changed, from elsewhere. */
+    private fun follow(state: SonosState, volume: Float?) {
+        val sonos = sonos ?: return
+        if (volume != null && volume != sonosVolume) {
+            sonosVolume = volume
+            changed()
+        }
+        if (!sonos.loaded) return
+        if (state.session != sonos.session || state.state == null || state.state == "released") {
+            // Something else plays there now; Play takes the room back.
+            sonos.lost()
+            index?.let { resumeAt = it to position }
+            showPlaying(false)
+            return changed()
+        }
+        if (state.item != null && state.item != sonos.current?.id) {
+            val entry = sonos.advance(state.item)
+            // A song lined up before the queue changed has started meanwhile: the right one instead.
+            if (entry == null || queue.getOrNull(entry.index) != entry.music) return trackEnded()
+            moveQueued(entry.index)
+            index = entry.index
+            message = null
+            listened = false
+            videoChoice = null
+            position = 0.0
+            duration = entry.music.durationMs / 1000.0
+            onTrackStarted?.invoke()
+            lineUp()
+            saveResume()
+            changed()
+        }
+        state.duration?.let { if (it > 0 && it != duration) { duration = it; changed() } }
+        state.position?.let {
+            // Moved from elsewhere: the media session's own clock for the song would not know.
+            val moved = kotlin.math.abs(it - position) > 3
+            told(it)
+            if (moved) changed()
+        }
+        when (state.state) {
+            "playing" -> {
+                showPlaying(true)
+                countListening()
+            }
+            "paused" -> showPlaying(false)
+            "ended" -> {
+                sonos.lost()
+                showPlaying(false)
+                trackEnded()
+            }
+            "failed" -> {
+                sonos.lost()
+                showPlaying(false)
+                message = "The Sonos speaker could not play this song."
+                changed()
+            }
+        }
+    }
+
+    private fun told(seconds: Double) {
+        position = seconds
+        sonosTold = android.os.SystemClock.elapsedRealtime()
+    }
+
+    private fun showPlaying(playing: Boolean) {
+        awake.set(sonos != null && (playing || isLoading))
+        if (isPlaying == playing) return
+        isPlaying = playing
+        changed()
     }
 
     private fun learn(id: String, attempt: Int) {
@@ -652,11 +873,8 @@ object Player {
         if (seeking && engine.playbackState == androidx.media3.common.Player.STATE_READY) seeking = false
         if (!seeking) position = engine.currentPosition / 1000.0
         considerCrossfade()
+        if (engine.isPlaying) countListening()
         val current = current
-        if (!listened && engine.isPlaying && position >= listenThreshold(duration) && current != null) {
-            listened = true
-            onListened?.invoke(current, context)
-        }
         if (engine.isPlaying && System.currentTimeMillis() - lastSaved > 15_000) saveResume()
         // Debug builds report the decoded signal: a moving position does not prove there is sound.
         if (de.arturschwarz.unify.BuildConfig.DEBUG && ++ticks % 6 == 0) {
@@ -666,6 +884,13 @@ object Player {
             android.util.Log.d("UnifyMeter", "position=${"%.1f".format(position)}/${"%.1f".format(duration)} rms=${"%.4f".format(rms)} samples=$samples " +
                 "state=${engine.playbackState} playing=${engine.isPlaying} track=${current?.id}")
         }
+    }
+
+    private fun countListening() {
+        val current = current
+        if (listened || position < listenThreshold(duration) || current == null) return
+        listened = true
+        onListened?.invoke(current, context)
     }
 
     private var lastLoggedReading = meter.snapshot()

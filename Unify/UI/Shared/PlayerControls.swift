@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -352,6 +353,7 @@ struct SeekBar: View {
 }
 #endif
 
+#if os(macOS)
 /// Sends Unify's sound to an AirPlay speaker or TV, or back to this Mac, with the system's own picker.
 /// Only Unify's sound goes there; the rest of the Mac stays where it is. Shown only while there is an
 /// AirPlay device to send it to.
@@ -362,27 +364,12 @@ struct AirPlayButton: View {
     var body: some View {
         // Read so that a crossfade, which hands the song to a new player, points the picker at it.
         let _ = player.engineChanges
-        if AirPlayRoutes.shared.available {
-            #if os(iOS)
-            // The same headphones as on Android, over the system's picker, whose own symbol is hidden:
-            // a tap still reaches the picker, which lists the phone, headphones and AirPlay devices.
-            RoutePicker(player: player.engine)
-                .frame(width: size, height: size)
-                .overlay {
-                    Image(systemName: "headphones")
-                        .font(.system(size: size * 0.75))
-                        .foregroundStyle(Theme.text)
-                        .allowsHitTesting(false)
-                }
-                .accessibilityLabel("Play On")
-                .transition(.opacity)
-            #else
+        if AirPlayRoutes.shared.available, player.sonosRoom == nil {
             RoutePicker(player: player.engine)
                 .frame(width: size, height: size)
                 .help("AirPlay")
                 .accessibilityLabel("AirPlay")
                 .transition(.opacity)
-            #endif
         }
     }
 }
@@ -409,11 +396,7 @@ final class AirPlayRoutes {
                                             queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.read() }
         })
-        #if os(macOS)
         let changes = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification]
-        #else
-        let changes = [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification]
-        #endif
         for name in changes {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.update() }
@@ -423,11 +406,7 @@ final class AirPlayRoutes {
     }
 
     private func update() {
-        #if os(macOS)
         let on = NSApp?.isActive ?? false
-        #else
-        let on = UIApplication.shared.applicationState == .active
-        #endif
         if detector.isRouteDetectionEnabled != on { detector.isRouteDetectionEnabled = on }
         // A device not yet confirmed is not, when detection stops: its taking back would go unheard.
         if on { read() } else { confirming?.cancel() }
@@ -450,7 +429,6 @@ final class AirPlayRoutes {
     }
 }
 
-#if os(macOS)
 private struct RoutePicker: NSViewRepresentable {
     let player: AVPlayer
 
@@ -470,21 +448,170 @@ private struct RoutePicker: NSViewRepresentable {
     }
 }
 #else
+/// The system's picker of outputs (the phone, headphones, AirPlay), unseen over what it is laid on: a tap opens it.
 private struct RoutePicker: UIViewRepresentable {
-    let player: AVPlayer
+    /// Called as the system's list opens.
+    var onOpen: () -> Void = {}
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        // Its own AirPlay symbol is hidden: the headphones drawn over it show instead.
         picker.tintColor = .clear
         picker.activeTintColor = .clear
+        picker.delegate = context.coordinator
         return picker
     }
 
-    func updateUIView(_ picker: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ picker: AVRoutePickerView, context: Context) { context.coordinator.onOpen = onOpen }
+
+    final class Coordinator: NSObject, AVRoutePickerViewDelegate {
+        var onOpen: () -> Void = {}
+        func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) { onOpen() }
+    }
 }
 #endif
 
+extension Player {
+    /// The Sonos rooms to choose from. The one playing stays listed while the server cannot be asked.
+    var sonosRooms: [SonosRoom] {
+        let rooms = Sonos.shared.rooms
+        return rooms + (sonosRoom.map { room in rooms.contains { $0.id == room.id } ? [] : [room] } ?? [])
+    }
+}
+
+#if os(macOS)
+/// The Sonos rooms in a menu of outputs, under a title of their own; nothing without any.
+struct SonosRoomChoices: View {
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        let rooms = player.sonosRooms
+        if !rooms.isEmpty {
+            Section("Sonos") {
+                ForEach(rooms) { room in
+                    Toggle(isOn: Binding(get: { player.sonosRoom?.id == room.id }, set: { if $0 { player.play(on: room) } })) {
+                        Label(room.name, systemImage: "hifispeaker.2")
+                    }
+                }
+            }
+        }
+    }
+}
+#else
+/// Shows where the music plays, and chooses it: the iPhone, headphones, AirPlay or a Sonos room, all in one
+/// sheet. Without a Sonos room a tap opens the system's own list right away.
+struct OutputButton: View {
+    @Environment(Player.self) private var player
+    @State private var choosing = false
+    @State private var phone = PhoneOutput.current
+
+    var body: some View {
+        let room = player.sonosRoom
+        let name = room?.name ?? phone.name
+        Group {
+            if player.sonosRooms.isEmpty {
+                label(name, "headphones")
+                    .accessibilityHidden(true)
+                    .overlay { RoutePicker().accessibilityLabel("Play On").accessibilityValue(name) }
+            } else {
+                Button { choosing = true } label: { label(name, room == nil ? "headphones" : "hifispeaker.2") }
+                    .foregroundStyle(room == nil ? Theme.text : Theme.ink)
+                    .accessibilityLabel("Play On")
+                    .accessibilityValue(name)
+            }
+        }
+        .onReceive(PhoneOutput.changes) { _ in phone = .current }
+        .sheet(isPresented: $choosing) {
+            OutputList { choosing = false }
+                .environment(player)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func label(_ name: String, _ symbol: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).font(.title3)
+            Text(name).font(.caption.weight(.semibold)).lineLimit(1)
+        }
+        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+/// What the iPhone itself plays through right now.
+private struct PhoneOutput: Equatable {
+    var name = "This iPhone"
+    var symbol = "iphone"
+
+    /// Headphones come and go, or another output is chosen.
+    static var changes: some Publisher<Notification, Never> {
+        NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)
+    }
+
+    static var current: PhoneOutput {
+        guard let port = AVAudioSession.sharedInstance().currentRoute.outputs.first else { return PhoneOutput() }
+        switch port.portType {
+        case .builtInSpeaker, .builtInReceiver: return PhoneOutput()
+        case .airPlay: return PhoneOutput(name: port.portName, symbol: "airplayaudio")
+        case .carAudio: return PhoneOutput(name: port.portName, symbol: "car")
+        default: return PhoneOutput(name: port.portName, symbol: "headphones")
+        }
+    }
+}
+
+/// Every place the music can play. Apps are not told which AirPlay devices there are, so those are in the
+/// system's list, which the second row opens.
+private struct OutputList: View {
+    @Environment(Player.self) private var player
+    let onDone: () -> Void
+    @State private var phone = PhoneOutput.current
+
+    var body: some View {
+        let playing = player.sonosRoom
+        List {
+            Section("Play On") {
+                choice(phone.name, phone.symbol, chosen: playing == nil) { player.play(on: nil) }
+                HStack {
+                    Label("Headphones & AirPlay", systemImage: "airplayaudio")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                .accessibilityHidden(true)
+                // What is chosen there is an output of the iPhone.
+                .overlay { RoutePicker { player.play(on: nil) }.accessibilityLabel("Headphones & AirPlay") }
+            }
+            Section("Sonos") {
+                ForEach(player.sonosRooms) { room in
+                    choice(room.name, "hifispeaker.2", chosen: playing?.id == room.id) { player.play(on: room) }
+                }
+            }
+        }
+        // Clear of the handle the sheet is pulled by.
+        .contentMargins(.top, 28, for: .scrollContent)
+        .foregroundStyle(Theme.text)
+        .onReceive(PhoneOutput.changes) { _ in phone = .current }
+    }
+
+    private func choice(_ name: String, _ symbol: String, chosen: Bool, choose: @escaping () -> Void) -> some View {
+        Button {
+            choose()
+            onDone()
+        } label: {
+            HStack {
+                Label(name, systemImage: symbol)
+                Spacer()
+                if chosen { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Theme.ink) }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+#endif
+
+#if os(macOS)
 struct VolumeSlider: View {
     @Environment(Player.self) private var player
     let width: CGFloat
@@ -499,3 +626,4 @@ struct VolumeSlider: View {
         .help("Volume")
     }
 }
+#endif
