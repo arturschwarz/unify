@@ -25,7 +25,7 @@ iOS and Android, so you can stop switching apps and just press play.
 ![Unify's Home page, with playlists from Spotify, YouTube Music and SoundCloud side by side](docs/screenshots/home.png)
 
 > Unify is an independent project. It is not affiliated with, endorsed by or connected to Spotify,
-> YouTube, Google or SoundCloud.
+> YouTube, Google, SoundCloud or Sonos.
 
 ## One library, every service
 
@@ -187,6 +187,10 @@ downloads, equalizer, music videos and large player.
 - **Ten-band equalizer** with presets such as Bass Boost, Vocal Boost, Rock and Electronic, or set
   every band by hand.
 - **Overlap songs** for smooth transitions of up to 12 seconds between tracks.
+- **Plays on your Sonos speakers.** Choose a room in the player on any of your devices. Your songs from
+  every service play there, one after another without a gap. This needs a small helper on a computer
+  that is always on at home, such as a Raspberry Pi: see
+  [how to set it up](#on-your-sonos-speakers).
 - **Light or dark.** Follows your system appearance, or pick the one you like.
 
 <table>
@@ -343,6 +347,70 @@ with the same key as the copy on the phone. To switch between a released copy an
 Unify first, which also removes its playlists, history and sign-ins on the phone: export your
 playlists as CSV beforehand to bring them along.
 
+### On your Sonos speakers
+
+This is optional. To play on Sonos, Unify needs a small helper, the Sonos server, on a computer at home
+that is always on. You set it up once, and Unify finds it by itself on all your devices.
+
+**You need:**
+
+- a computer with Linux that stays on, such as a Raspberry Pi with a 64-bit system, in the same
+  network as your Sonos speakers
+- Unify 3.2.0 or later on your Mac, PC, iPhone or Android phone, in that network too
+- your speakers already set up in the Sonos app
+
+**Set up the server.** Open a terminal on that computer, or connect to it with `ssh`:
+
+1. **Install Docker and Git**, if they are missing. On a Raspberry Pi, Debian or Ubuntu:
+
+   ```sh
+   sudo apt update && sudo apt install -y git curl
+   curl -fsSL https://get.docker.com | sudo sh
+   ```
+
+   For other systems, see [Docker's instructions](https://docs.docker.com/engine/install/).
+2. **Download Unify and start the server.** The first start takes a few minutes:
+
+   ```sh
+   git clone --depth 1 https://github.com/arturschwarz/unify.git
+   cd unify/UnifySonos
+   sudo docker compose up -d --build
+   ```
+
+3. **Check that it found your speakers.** After a few seconds, this lists your rooms:
+
+   ```sh
+   sudo docker compose logs
+   ```
+
+The server starts again by itself whenever the computer does.
+
+**Play on a speaker.** Open the player in Unify and choose a room: on the Mac and on Windows with the
+button for the output device, on a phone with the device's name at the bottom left. A Mac or an iPhone
+asks once whether Unify may find devices on your local network: allow it. Group and ungroup rooms in the
+Sonos app; Unify shows a group as one room a few seconds later.
+
+**If no rooms appear in Unify:**
+
+- Connect your device to the same network as the server, not to a guest Wi-Fi or through a VPN.
+- On a Mac or an iPhone, turn Unify on under **Privacy & Security › Local Network** in the system's
+  settings.
+- If the server runs a firewall, allow TCP port 8674 and UDP port 5353 from your home network.
+- If the server's log shows no rooms, give it a speaker's address: in `unify/UnifySonos`, make a file named
+  `.env` with the line `SONOS_SPEAKERS=` and the address after it (in the Sonos app, look under **About My
+  System**), then run `sudo docker compose up -d`.
+
+**Updating the server:** in the `unify/UnifySonos` folder, run
+
+```sh
+git pull
+sudo docker compose up -d --build
+```
+
+The server has no password, so anyone in your home network can play on the speakers through it. Keep it
+there: never open its port to the internet. It gets only the songs you play, never your sign-ins. More
+settings are in [UnifySonos/README.md](UnifySonos/README.md).
+
 ## Credits
 
 Unify began as a Mac and iPhone port of **[Melo](https://github.com/aarush-io/melo)**, the Android
@@ -359,11 +427,11 @@ original app goes to Melo's authors. If you have an Android phone, go give Melo 
 ## Disclaimer and legal
 
 Unify is an independent, community-built player. It is not affiliated with, endorsed by or
-connected to Spotify, Google, YouTube, SoundCloud or any of their parent companies.
+connected to Spotify, Google, YouTube, SoundCloud, Sonos or any of their parent companies.
 
 - **No music is hosted.** Unify has no servers holding music. It plays the files on your device and
   streams from YouTube Music and SoundCloud, which your Mac, PC, iPhone or Android phone reaches
-  directly, with your own account if you sign in.
+  directly, with your own account if you sign in. The helper for Sonos speakers runs in your own home.
 - **Spotify is metadata only.** Unify reads your Spotify library, playlists and recommendations, and
   adds songs to your own playlists when you ask it to. It never streams audio from Spotify; every
   Spotify track plays from its YouTube Music match.
