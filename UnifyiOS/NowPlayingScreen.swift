@@ -175,8 +175,8 @@ private struct Backdrop: View {
     }
 }
 
-/// Up Next: the songs already played greyed out above the current one, which the list starts at, and
-/// those to come. A tap plays a song.
+/// Up Next: the songs already played greyed out above the current one, which the list opens with in its
+/// middle, and those to come. A tap plays a song.
 private struct QueueList: View {
     @Environment(Player.self) private var player
 
@@ -210,10 +210,10 @@ private struct QueueList: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .onAppear { if let current { scroller.scrollTo(current, anchor: .top) } }
+                .onAppear { if let current { scroller.scrollTo(current, anchor: .center) } }
                 .onChange(of: current) { _, now in
                     guard let now else { return }
-                    withAnimation(.easeInOut(duration: 0.3)) { scroller.scrollTo(now, anchor: .top) }
+                    withAnimation(.easeInOut(duration: 0.3)) { scroller.scrollTo(now, anchor: .center) }
                 }
             }
         }

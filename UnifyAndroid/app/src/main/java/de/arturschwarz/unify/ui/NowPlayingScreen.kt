@@ -75,6 +75,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import kotlinx.coroutines.flow.transformWhile
+import androidx.compose.runtime.snapshotFlow
+import kotlin.math.roundToInt
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -340,34 +346,63 @@ fun showOutputSwitcher(context: Context) {
     runCatching { context.sendBroadcast(intent) }
 }
 
+/** How high a song with two lines is in the list. */
+private val QUEUE_ROW = 72.dp
+
 /**
  * Up Next, in a bottom sheet over the large player: the songs already played greyed out above the
- * current one, which the list starts at, and those to come. A tap plays a song.
+ * current one, which the list opens with in its middle, and those to come. A tap plays a song.
  */
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QueueSheet(onDismiss: () -> Unit) {
     val palette = Theme.palette
     val current = Player.index
-    val state = rememberLazyListState(initialFirstVisibleItemIndex = (current ?: 0).coerceAtLeast(0))
-    LaunchedEffect(current) { current?.let { state.animateScrollToItem(it) } }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState()) {
+    val sheet = rememberModalBottomSheetState()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Text("Up Next", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp))
-        LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
-            itemsIndexed(Player.queue, key = { index, music -> "$index:${music.id}" }) { position, music ->
-                val played = current != null && position < current
-                ListItem(
-                    headlineContent = {
-                        Text(music.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            fontWeight = if (position == current) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (position == current) palette.ink else palette.text)
-                    },
-                    supportingContent = { Text(music.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingContent = { Artwork(music.imageURL, 44.dp) },
-                    trailingContent = if (position == current) { { Icon(Symbols.GraphicEq, null, tint = palette.ink) } } else null,
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.alpha(if (played) 0.45f else 1f).clickable { Player.jump(position) },
-                )
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val half = LocalWindowInfo.current.containerSize.height / 2f
+            val state = with(LocalDensity.current) {
+                val above = ((constraints.maxHeight - half - QUEUE_ROW.toPx()) / 2).coerceAtLeast(0f)
+                rememberLazyListState((current ?: 0).coerceAtLeast(0), -above.roundToInt())
+            }
+            fun middle(row: Int) = -((state.layoutInfo.viewportSize.height - row) / 2).coerceAtLeast(0)
+            fun row() = state.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
+            var shown by remember { mutableStateOf(current) }
+            // The room for the list changes a little as the sheet slides in: the song stays in its middle until it is there.
+            LaunchedEffect(state) {
+                snapshotFlow { middle(row()) to (sheet.isVisible && sheet.currentValue == sheet.targetValue) }.transformWhile { (offset, open) ->
+                    emit(offset)
+                    !open
+                }.collect { offset -> shown?.let { state.scrollToItem(it, offset) } }
+            }
+            LaunchedEffect(current) {
+                if (current == null || current == shown) return@LaunchedEffect
+                shown = current
+                state.animateScrollToItem(current, middle(row()))
+            }
+            LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp), modifier = Modifier.layout { measurable, constraints ->
+                // Only as high as is on the screen: the sheet opens half way, its lower half below the edge.
+                val below = runCatching { sheet.requireOffset() }.getOrDefault(half).coerceIn(0f, half).roundToInt()
+                val list = measurable.measure(constraints.copy(minHeight = 0, maxHeight = (constraints.maxHeight - below).coerceAtLeast(0)))
+                layout(list.width, constraints.maxHeight) { list.place(0, 0) }
+            }) {
+                itemsIndexed(Player.queue, key = { index, music -> "$index:${music.id}" }) { position, music ->
+                    val played = current != null && position < current
+                    ListItem(
+                        headlineContent = {
+                            Text(music.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (position == current) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (position == current) palette.ink else palette.text)
+                        },
+                        supportingContent = { Text(music.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingContent = { Artwork(music.imageURL, 44.dp) },
+                        trailingContent = if (position == current) { { Icon(Symbols.GraphicEq, null, tint = palette.ink) } } else null,
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.alpha(if (played) 0.45f else 1f).clickable { Player.jump(position) },
+                    )
+                }
             }
         }
     }
