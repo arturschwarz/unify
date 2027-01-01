@@ -315,6 +315,23 @@ final class SpotifyTests: XCTestCase {
         XCTAssertEqual(playlistCover(from: []), [])
     }
 
+    func testSearchFindsPublicPlaylists() throws {
+        let albums = ["a", "b", "c", "d"].map { String(repeating: $0, count: 40) }
+        let data = proto { response in
+            response.message(1) { hit in
+                hit.string(1, "spotify:playlist:37i9dQZF1DXbTxeAdrVG2l")
+                hit.string(2, "90s Party")
+                hit.string(3, "spotify:mosaic:" + albums.joined(separator: ":"))
+                hit.message(7) { $0.int(3, 150) }
+            }
+        }
+        let found = try XCTUnwrap(SpotifyDecoding.search(data).first)
+        XCTAssertEqual(found.kind, .playlist)
+        XCTAssertEqual(found.title, "90s Party")
+        XCTAssertEqual(found.subtitle, "150 songs")
+        XCTAssertEqual(found.imageURL?.absoluteString, "https://mosaic.scdn.co/640/" + albums.joined())
+    }
+
     func testSearchLeavesOutVideoEntries() throws {
         let data = proto { response in
             response.message(1) { hit in

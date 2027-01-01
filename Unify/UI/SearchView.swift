@@ -4,51 +4,16 @@ import SwiftUI
 /// Return searches at once.
 struct SearchView: View {
     @Environment(AppModel.self) private var model
-    @State private var scope: Scope = .all
-    @State private var outcome: Outcome?
-    @State private var searching = false
-    @State private var handledSubmissions = 0
-    @State private var searchedScope: Scope = .all
-    /// The results as found, or sorted by a column of the table.
-    @State private var order = TrackOrder.original
 
-    enum Scope: String, CaseIterable, Identifiable {
-        case all = "All", spotify = "Spotify", youtube = "YouTube Music", soundCloud = "SoundCloud", files = "Local Files"
-        var id: String { rawValue }
-        var sources: Set<MusicSource> {
-            switch self {
-            case .all: [.file, .spotify, .youtubeMusic, .soundCloud]
-            case .spotify: [.spotify]
-            case .youtube: [.youtubeMusic]
-            case .soundCloud: [.soundCloud]
-            case .files: [.file]
-            }
-        }
+    private var search: MusicSearch { model.musicSearch }
+    private var outcome: (query: String, results: SearchResults)? { search.outcome }
+
+    private var request: MusicSearch.Request {
+        MusicSearch.Request(text: model.searchQuery.trimmed, scope: search.scope, submissions: model.searchSubmissions,
+                            spotify: model.spotifyUser != nil)
     }
 
-    /// What the last finished search found.
-    private struct Outcome {
-        let query: String
-        let tracks: [Music]
-        /// The artists found, whose pages open from the row above the songs.
-        let artists: [Music]
-        let errors: [String]
-
-        var isEmpty: Bool { tracks.isEmpty && artists.isEmpty }
-    }
-
-    /// Changing any part starts a new search and cancels the one under way.
-    private struct Request: Equatable {
-        let text: String
-        let scope: Scope
-        let submissions: Int
-    }
-
-    private var request: Request {
-        Request(text: model.searchQuery.trimmed, scope: scope, submissions: model.searchSubmissions)
-    }
-
-    private var spotifyUnavailable: Bool { scope == .spotify && model.spotifyUser == nil }
+    private var spotifyUnavailable: Bool { search.scope == .spotify && model.spotifyUser == nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,7 +23,7 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Search")
-        .task(id: request) { await search(request) }
+        .task(id: request) { await search.run(request) { await model.search($0, in: $1) } }
     }
 
     // MARK: Header
@@ -66,8 +31,8 @@ struct SearchView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Picker("Source", selection: $scope) {
-                    ForEach(Scope.allCases) { Text($0.rawValue).tag($0) }
+                Picker("Source", selection: Bindable(search).scope) {
+                    ForEach(SearchScope.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -75,7 +40,7 @@ struct SearchView: View {
                 Spacer(minLength: 0)
                 status
             }
-            if let outcome, !outcome.isEmpty, !outcome.errors.isEmpty {
+            if let outcome = outcome?.results, !outcome.isEmpty, !outcome.errors.isEmpty {
                 ForEach(outcome.errors, id: \.self) { error in
                     Label {
                         Text(error).foregroundStyle(.secondary).lineLimit(2)
@@ -92,9 +57,9 @@ struct SearchView: View {
 
     @ViewBuilder
     private var status: some View {
-        if let outcome, !outcome.isEmpty {
+        if let outcome = outcome?.results, !outcome.isEmpty {
             // A first search shows its progress in the middle; a new one keeps the old results meanwhile.
-            if searching {
+            if search.searching {
                 ProgressView().controlSize(.small)
             } else {
                 Text(formatSongCount(outcome.tracks.count)).font(.callout).foregroundStyle(.secondary).monospacedDigit()
@@ -114,21 +79,27 @@ struct SearchView: View {
             } actions: {
                 Button("Account Settings") { model.open(.accounts) }
             }
-        } else if let outcome, !outcome.isEmpty {
+        } else if let outcome = outcome?.results, !outcome.isEmpty {
             VStack(spacing: 0) {
+                // Smaller when there are both, to leave room for the songs.
+                let size: CGFloat = outcome.artists.isEmpty || outcome.playlists.isEmpty ? 88 : 64
                 if !outcome.artists.isEmpty {
-                    SearchArtistsRow(artists: outcome.artists)
+                    SearchRow(title: "Artists", items: outcome.artists, size: size)
+                    Divider()
+                }
+                if !outcome.playlists.isEmpty {
+                    SearchRow(title: "Playlists", items: outcome.playlists, size: size)
                     Divider()
                 }
                 if !outcome.tracks.isEmpty {
-                    TrackTable(tracks: TrackList(tracks: outcome.tracks).ordered(order), order: $order)
+                    TrackTable(tracks: TrackList(tracks: outcome.tracks).ordered(search.order), order: Bindable(search).order)
                 } else {
                     Spacer()
                 }
             }
-        } else if searching {
+        } else if search.searching {
             ProgressView("Searching…")
-        } else if let outcome, !outcome.errors.isEmpty {
+        } else if let outcome = outcome?.results, !outcome.errors.isEmpty {
             ContentUnavailableView {
                 Label("Search Failed", systemImage: "exclamationmark.triangle")
             } description: {
@@ -148,84 +119,66 @@ struct SearchView: View {
             }
         }
     }
-
-    // MARK: Searching
-
-    private func search(_ request: Request) async {
-        guard !request.text.isEmpty, !spotifyUnavailable else {
-            outcome = nil
-            searching = false
-            return
-        }
-        // Typing waits for a pause; Return or a new scope searches at once.
-        let typed = request.submissions == handledSubmissions && request.scope == searchedScope
-        if typed {
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-        }
-        handledSubmissions = request.submissions
-        searchedScope = request.scope
-        searching = true
-        let found = await model.search(request.text, in: request.scope.sources)
-        guard !Task.isCancelled else { return }
-        outcome = Outcome(query: request.text, tracks: interleave(found.tracks), artists: found.artists, errors: found.errors)
-        searching = false
-    }
-
-    /// Songs on this Mac first; then the services' results alternate, so each one's best matches come first.
-    private func interleave(_ tracks: [Music]) -> [Music] {
-        let groups = [MusicSource.youtubeMusic, .spotify, .soundCloud].map { source in tracks.filter { $0.source == source } }
-        var merged = tracks.filter(\.isLocalFile)
-        for rank in 0..<(groups.map(\.count).max() ?? 0) {
-            for group in groups where rank < group.count { merged.append(group[rank]) }
-        }
-        return merged
-    }
 }
 
-/// The artists a search found, in a row above the songs: a click opens the artist's page.
-private struct SearchArtistsRow: View {
+/// The artists or playlists a search found, in a row above the songs: a click opens the page.
+private struct SearchRow: View {
     @Environment(AppModel.self) private var model
-    let artists: [Music]
-
-    private static let size: CGFloat = 88
+    let title: String
+    let items: [Music]
+    let size: CGFloat
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Artists").font(.headline).padding(.horizontal, 16)
+            Text(title).font(.headline).padding(.horizontal, 16)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(artists) { artist in
-                        ArtistCard(artist: artist, size: Self.size) { model.open(model.page(for: artist)) }
+                    ForEach(items) { item in
+                        SearchCard(item: item, size: size, open: { model.open(model.page(for: item)) },
+                                   play: { model.play(model.page(for: item)) })
                     }
                 }
                 .padding(.horizontal, 16)
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 12)
     }
 }
 
-private struct ArtistCard: View {
-    let artist: Music
+private struct SearchCard: View {
+    let item: Music
     let size: CGFloat
     let open: () -> Void
+    let play: () -> Void
     @State private var hovering = false
+
+    private var round: Bool { item.kind == .artist }
 
     var body: some View {
         Button(action: open) {
             VStack(spacing: 6) {
-                Artwork(url: artist.imageURL, size: size, cornerRadius: size / 2)
-                    .scaleEffect(hovering ? 1.04 : 1)
-                Text(artist.title).font(.callout).lineLimit(1)
+                Group {
+                    if round {
+                        Artwork(url: item.imageURL, size: size, cornerRadius: size / 2)
+                    } else {
+                        Artwork(url: item.imageURL, size: size).sourceBadge(item.source, artwork: size)
+                    }
+                }
+                .scaleEffect(hovering ? 1.04 : 1)
+                Text(item.title).font(.callout).lineLimit(1)
             }
-            .frame(width: size + 16)
+            // A playlist's name is longer than an artist's.
+            .frame(width: round ? size + 16 : size + 56)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
-        .contextMenu { Button("Open Artist Page", action: open) }
-        .help(artist.title)
+        .contextMenu {
+            if !round { Button("Play", action: play) }
+            Button(round ? "Open Artist Page" : "Open Playlist", action: open)
+        }
+        .help([item.title, round ? "" : item.subtitle].filter { !$0.isEmpty }.joined(separator: " · "))
     }
 }

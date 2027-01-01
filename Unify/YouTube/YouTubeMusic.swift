@@ -70,6 +70,7 @@ actor YouTubeMusic {
     private static let musicAPIKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
     private static let songsFilter = "EgWKAQIIAWoKEAoQAxAEEAkQBQ%3D%3D"
     private static let videosFilter = "EgWKAQIQAWoKEAoQAxAEEAkQBQ%3D%3D"
+    private static let playlistsFilter = "EgWKAQIoAWoKEAoQAxAEEAkQBQ%3D%3D"
     private static let visitorKey = "youtube.visitor"
 
     private var visitor: String? = UserDefaults.standard.string(forKey: visitorKey)
@@ -126,6 +127,11 @@ actor YouTubeMusic {
         var seen = Set<String>()
         let songRows = YouTubeParsing.trackRows(songs).filter { seen.insert($0.id).inserted }
         return YouTubeParsing.mergeVideoUploads(songs: songRows, videos: videos.map(YouTubeParsing.trackRows) ?? [])
+    }
+
+    /// The public playlists a search for [query] finds.
+    func searchPlaylists(_ query: String) async throws -> [Music] {
+        YouTubeParsing.playlistRows(try await musicRequest("search", ["query": query, "params": Self.playlistsFilter]))
     }
 
     /// The artists credited by the songs a search for [query] finds, with their YouTube Music pages.

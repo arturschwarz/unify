@@ -215,6 +215,22 @@ class SpotifyTest {
     }
 
     @Test
+    fun searchFindsPublicPlaylists() {
+        val albums = "abcd".map { it.toString().repeat(40) }
+        val found = SpotifyDecoding.search(proto {
+            message(1) {
+                string(1, "spotify:playlist:37i9dQZF1DXbTxeAdrVG2l")
+                string(2, "90s Party")
+                string(3, "spotify:mosaic:" + albums.joinToString(":"))
+                message(7) { int(3, 150) }
+            }
+        }).single()
+        assertEquals(MusicKind.playlist, found.kind)
+        assertEquals("150 songs", found.subtitle)
+        assertEquals("https://mosaic.scdn.co/640/" + albums.joinToString(""), found.imageURL)
+    }
+
+    @Test
     fun searchSkipsVideosAndDuplicates() {
         fun hit(uri: String, title: String, type: Int? = null) = proto {
             string(1, uri)

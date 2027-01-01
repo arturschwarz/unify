@@ -19,6 +19,27 @@ final class YouTubeSoundCloudTests: XCTestCase {
         return ["musicResponsiveListItemRenderer": renderer]
     }
 
+    func testPlaylistsAreReadFromASearch() {
+        func found(_ browseID: String, _ title: String) -> JSONObject {
+            let columns = [[title], ["Redlist Decades", " • ", "354M views"]].map { texts -> JSONObject in
+                ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": texts.map { ["text": $0] }]]]
+            }
+            return ["musicResponsiveListItemRenderer": [
+                "flexColumns": columns, "navigationEndpoint": ["browseEndpoint": ["browseId": browseID]],
+                "thumbnail": ["musicThumbnailRenderer": ["thumbnail": ["thumbnails": [["url": "https://yt3.example/cover=s192"]]]]],
+            ]]
+        }
+        let rows = YouTubeParsing.playlistRows(["contents": [
+            found("VLPL90s", "90's Hits"), found("VLPL90s", "90's Hits"), found("VLSE", "Episodes"), found("UCartist", "An artist"),
+            row(title: "A song", videoID: "abc", columns: [["Someone"]]),
+        ]])
+        XCTAssertEqual(rows.map(\.id), [YouTubeIDs.playlist + "PL90s"], "once each, and playlists only")
+        XCTAssertEqual(rows.first?.title, "90's Hits")
+        XCTAssertEqual(rows.first?.subtitle, "Redlist Decades • 354M views")
+        XCTAssertEqual(rows.first?.kind, .playlist)
+        XCTAssertNotNil(rows.first?.imageURL)
+    }
+
     func testYouTubesBotCheckIsRecognised() {
         XCTAssertTrue(YouTubeFailure.isBotCheck(reason: "Sign in to confirm you’re not a bot"))
         XCTAssertFalse(YouTubeFailure.isBotCheck(reason: "Sign in to confirm your age"))

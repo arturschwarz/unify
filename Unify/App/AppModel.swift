@@ -206,6 +206,8 @@ final class AppModel {
 
     /// The text of the header's search field, kept while other pages are shown.
     var searchQuery = ""
+    /// The search page's scope and results, kept while other pages are shown.
+    let musicSearch = MusicSearch()
     /// Counts Return presses in the search field, each of which searches at once.
     var searchSubmissions = 0
     /// Counts the times the search was cleared from elsewhere: the header's field closes each time.
@@ -1025,10 +1027,9 @@ final class AppModel {
 
     /// Searches the chosen services at once; a service that fails leaves the others' results. With
     /// `.file`, the audio files on this Mac whose title, artist or album hold every word come first.
-    /// The artists are those of Spotify's results, whose pages the app shows in full.
-    func search(_ query: String, in sources: Set<MusicSource>) async -> (tracks: [Music], artists: [Music], errors: [String]) {
+    func search(_ query: String, in sources: Set<MusicSource>) async -> SearchResults {
         let text = query.trimmed
-        guard !text.isEmpty else { return ([], [], []) }
+        guard !text.isEmpty else { return SearchResults() }
         var files = [Music]()
         if sources.contains(.file) {
             let all = LocalFiles.shared.tracks
@@ -1037,23 +1038,31 @@ final class AppModel {
         let spotifyOn = sources.contains(.spotify) && spotifyUser != nil
         async let spotify = attempt(spotifyOn) { try await SpotifyCatalog.shared.search(text) }
         async let youtube = attempt(sources.contains(.youtubeMusic)) { try await YouTubeMusic.shared.search(text) }
+        // An extra, like the music videos among the songs: without it the songs still show.
+        async let youtubePlaylists = attempt(sources.contains(.youtubeMusic)) { try await YouTubeMusic.shared.searchPlaylists(text) }
         async let soundCloud = attempt(sources.contains(.soundCloud)) { try await SoundCloud.shared.searchTracks(text) }
-        var tracks = [Music]()
-        var artists = [Music]()
-        var errors = [String]()
+        var results = SearchResults()
         for (label, result) in [("Spotify", await spotify), ("YouTube Music", await youtube), ("SoundCloud", await soundCloud)] {
             switch result {
             case .success(let found):
-                tracks += found.filter { $0.kind == .track }
-                if label == "Spotify" { artists = Array(found.filter { $0.kind == .artist }.prefix(Self.searchedArtists)) }
-            case .failure(let error): errors.append("\(label): \(error.localizedDescription)")
+                results.tracks += found.filter { $0.kind == .track }
+                if label == "Spotify" {
+                    results.artists = Array(found.filter { $0.kind == .artist }.prefix(Self.searchedArtists))
+                    results.playlists = Array(found.filter { $0.kind == .playlist }.prefix(Self.searchedPlaylists))
+                }
+            case .failure(let error): results.errors.append("\(label): \(error.localizedDescription)")
             }
         }
-        return (files + tracks, artists, errors)
+        if case .success(let found) = await youtubePlaylists { results.playlists += found.prefix(Self.searchedPlaylists) }
+        results.tracks = SearchResults.interleave(files + results.tracks)
+        results.playlists = SearchResults.interleave(results.playlists)
+        return results
     }
 
     /// How many artists a search shows at most.
     static let searchedArtists = 12
+    /// How many playlists of each service a search shows at most.
+    static let searchedPlaylists = 12
 
     // MARK: Spotify
 

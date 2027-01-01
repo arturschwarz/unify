@@ -235,6 +235,36 @@ public class InterfaceTests : FolderTest
     });
 
     [Fact]
+    public Task ComingBackToTheSearchShowsItsResultsWithoutSearchingAgain() => With(async () =>
+    {
+        var find = SearchPage.Find;
+        var asked = new List<string>();
+        SearchPage.Find = (text, _) =>
+        {
+            asked.Add(text);
+            return Task.FromResult(new AppModel.SearchResult([new("ytm:track:hit", "A Hit", "Ann", MusicKind.Track)], [],
+                [new("spotify:playlist:a", "All Out 90s", "Spotify", MusicKind.Playlist), new("ytm:playlist:b", "90s Hits", "Redlist", MusicKind.Playlist)], []));
+        };
+        try
+        {
+            await Click(Named("Search Songs and Artists"));
+            await Type("90s");
+            await Settle(700);
+            Assert.True(Shows("Playlists") && Shows("All Out 90s") && Shows("90s Hits") && Shows("A Hit"));
+            model.Open(SidebarItem.Settings);
+            await Settle(500);
+            Assert.False(Shows("All Out 90s"));
+            await Click(Named("Back"));
+            await Settle(700);
+            Assert.True(Shows("All Out 90s") && Shows("A Hit"));
+            Assert.Equal(["90s"], asked);
+            await Click(Named("Back"));
+            Assert.Equal((SidebarItem.Home, ""), (model.Selection, model.SearchQuery));
+        }
+        finally { SearchPage.Find = find; }
+    });
+
+    [Fact]
     public Task SettingsAreReachedAndWork() => With(async () =>
     {
         await Click(Named("Settings"));

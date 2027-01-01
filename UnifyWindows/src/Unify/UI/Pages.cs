@@ -246,26 +246,30 @@ public sealed class SearchPage : UserControl
     private static readonly (string Label, MusicSource? Value)[] Scopes =
         [("All", null), ("Spotify", MusicSource.Spotify), ("YouTube Music", MusicSource.YoutubeMusic), ("SoundCloud", MusicSource.SoundCloud), ("Local Files", MusicSource.File)];
 
-    /// What the last finished search found; the artists' pages open from the row above the songs.
-    private sealed record Outcome(string Query, IReadOnlyList<Music> Tracks, IReadOnlyList<Music> Artists, IReadOnlyList<string> Errors)
+    /// What the last finished search found; the artists' and playlists' pages open from the rows above the songs.
+    private sealed record Outcome(string Query, IReadOnlyList<Music> Tracks, IReadOnlyList<Music> Artists, IReadOnlyList<Music> Playlists, IReadOnlyList<string> Errors)
     {
-        public bool IsEmpty => Tracks.Count == 0 && Artists.Count == 0;
+        public bool IsEmpty => Tracks.Count == 0 && Artists.Count == 0 && Playlists.Count == 0;
     }
 
-    // Kept while the app runs, so coming back to the search finds it as it was.
+    // Kept while the app runs, so coming back from a page opened from the results finds them as they were,
+    // without asking the services again.
     private static readonly State<MusicSource?> scope = new(null);
-    private readonly State<Outcome?> outcome = new(null);
-    private readonly State<bool> searching = new(false);
+    private static readonly State<Outcome?> outcome = new(null);
+    private static readonly State<bool> searching = new(false);
     /// The results as found, or sorted by a column of the table.
-    private readonly State<TrackOrder> order = new(TrackOrder.Original);
-    private (string Text, MusicSource? Scope, int Submissions)? asked;
-    private int generation;
+    private static readonly State<TrackOrder> order = new(TrackOrder.Original);
+    /// What was last asked for, with whether Spotify was signed in, and so searched too.
+    private static (string Text, MusicSource? Scope, int Submissions, bool Spotify)? asked;
+    private static int generation;
+    /// What searches; tests put their own in its place.
+    internal static Func<string, IReadOnlySet<MusicSource>, Task<AppModel.SearchResult>> Find = (text, sources) => Model.Search(text, sources);
 
     private static bool SpotifyUnavailable => scope.Value == MusicSource.Spotify && Model.SpotifyUser is null;
 
     public SearchPage()
     {
-        this.Track(_ => Ask((Model.SearchQuery.Trim(), scope.Value, Model.SearchSubmissions), SpotifyUnavailable));
+        this.Track(_ => Ask((Model.SearchQuery.Trim(), scope.Value, Model.SearchSubmissions, Model.SpotifyUser is not null), SpotifyUnavailable));
         var status = new Live(() => outcome.Value is not { IsEmpty: false } found ? null
             // A first search shows its progress in the middle; a new one keeps the old results meanwhile.
             : searching.Value ? new Spinner() : UI.Digits(Format.SongCount(found.Tracks.Count), Fonts.Callout, Look.Secondary));
@@ -283,7 +287,10 @@ public sealed class SearchPage : UserControl
         if (outcome.Value is { IsEmpty: false } found)
         {
             var list = new TrackList(found.Tracks);
-            return UI.Column(0, found.Artists.Count == 0 ? null : UI.Column(0, Artists(found.Artists), UI.Line()),
+            // Smaller when there are both, to leave room for the songs.
+            var size = found.Artists.Count == 0 || found.Playlists.Count == 0 ? 88 : 64;
+            Control? Row(string title, IReadOnlyList<Music> items) => items.Count == 0 ? null : UI.Column(0, Cards(title, items, size), UI.Line());
+            return UI.Column(0, Row("Artists", found.Artists), Row("Playlists", found.Playlists),
                 (found.Tracks.Count == 0 ? new Control() : (Control)new TrackTable(() => new(list.Ordered(order.Value), null, null, order.Value), value => order.Value = value)).Grow());
         }
         if (searching.Value) return UI.Column(10, new Spinner(28), UI.Text("Searching…", brush: Look.Secondary)).Center();
@@ -295,17 +302,20 @@ public sealed class SearchPage : UserControl
             : "Find songs in your local files, on Spotify, YouTube Music and SoundCloud. Spotify tracks play through their YouTube Music match.");
     }
 
-    /// The artists a search found, in a row above the songs: a click opens the artist's page.
-    private static Control Artists(IReadOnlyList<Music> artists)
+    /// The artists or playlists a search found, in a row above the songs: a click opens the page.
+    private static Control Cards(string title, IReadOnlyList<Music> items, double size)
     {
-        var row = UI.Row(16, artists.Select(artist =>
+        var row = UI.Row(16, items.Select(item =>
         {
-            void Open() => Model.Open(Model.PageFor(artist));
-            var picture = new Artwork(artist.ImageUrl, 88, 44).Animate(120, RenderTransformProperty);
-            var card = UI.Column(6, picture.Center(), UI.Text(artist.Title, Fonts.Callout).Center());
-            card.Width = 104;
-            return (Control)new Pressable(card, Open, (over, _) => picture.RenderTransform = UI.Scale(over ? 1.04 : 1)).Tip(artist.Title)
-                .Context(() => [new("Open Artist Page", Open)]);
+            var round = item.Kind == MusicKind.Artist;
+            void Open() => Model.Open(Model.PageFor(item));
+            var cover = round ? new Artwork(item.ImageUrl, size, size / 2) : new Artwork(item.ImageUrl, size);
+            Control picture = (round ? (Control)cover : SourceIcon.Badged(cover, item.Source, size).Size(size, size)).Animate(120, RenderTransformProperty);
+            var card = UI.Column(6, picture.Center(), UI.Text(item.Title, Fonts.Callout).Center());
+            // A playlist's name is longer than an artist's.
+            card.Width = round ? size + 16 : size + 56;
+            return (Control)new Pressable(card, Open, (over, _) => picture.RenderTransform = UI.Scale(over ? 1.04 : 1)).Tip(round || item.Subtitle.Length == 0 ? item.Title : $"{item.Title} · {item.Subtitle}")
+                .Context(() => round ? [new("Open Artist Page", Open)] : [new("Play", () => Model.Play(Model.PageFor(item))), new("Open Playlist", Open)]);
         }).ToArray()).Pad(16, 0);
         var scroller = new ScrollViewer { Content = row, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         // A wheel turned over the row moves it sideways.
@@ -315,11 +325,11 @@ public sealed class SearchPage : UserControl
             scroller.Offset = new(scroller.Offset.X - args.Delta.Y * 60, 0);
             args.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        return UI.Column(8, UI.Text("Artists", weight: FontWeight.Bold).Pad(16, 0), scroller).Pad(0, 12);
+        return UI.Column(8, UI.Text(title, weight: FontWeight.Bold).Pad(16, 0), scroller).Pad(0, 12);
     }
 
     /// Any part that changes starts a new search in place of the one under way.
-    private async void Ask((string Text, MusicSource? Scope, int Submissions) request, bool unavailable)
+    private static async void Ask((string Text, MusicSource? Scope, int Submissions, bool Spotify) request, bool unavailable)
     {
         if (request == asked && !unavailable) return;
         var attempt = ++generation;
@@ -335,10 +345,12 @@ public sealed class SearchPage : UserControl
         await Task.Delay(typed ? 400 : 1);
         if (attempt != generation) return;
         searching.Value = true;
-        var found = await Model.Search(request.Text, request.Scope is { } only ? new HashSet<MusicSource> { only }
+        var found = await Find(request.Text, request.Scope is { } only ? new HashSet<MusicSource> { only }
             : new HashSet<MusicSource> { MusicSource.File, MusicSource.Spotify, MusicSource.YoutubeMusic, MusicSource.SoundCloud });
         if (attempt != generation) return;
-        outcome.Value = new(request.Text, Interleave(found.Tracks), found.Artists, found.Errors);
+        outcome.Value = new(request.Text, Interleave(found.Tracks), found.Artists, Interleave(found.Playlists), found.Errors);
+        // One that failed is asked again when the page is next opened.
+        if (outcome.Peek is { IsEmpty: true, Errors.Count: > 0 }) asked = null;
         searching.Value = false;
     }
 

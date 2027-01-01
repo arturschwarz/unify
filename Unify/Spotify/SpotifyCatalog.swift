@@ -601,13 +601,14 @@ enum SpotifyDecoding {
             let subtitle: String = switch kind {
             case .track: track?.messages(4).compactMap { $0.text(2) }.joined(separator: ", ") ?? ""
             case .album: entity.message(6)?.texts(1).joined(separator: ", ") ?? ""
-            case .playlist: entity.message(7)?.text(5) ?? ""
+            case .playlist: entity.message(7)?.number(3).map { formatSongCount(Int($0)) } ?? ""
             case .artist: "Artist"
             }
             guard seen.insert(uri).inserted else { return nil }
             let seconds = min(max(track?.message(18)?.number(1) ?? 0, 0), 2_000_000)
+            // The answer does not name a playlist's owner; its page counts the songs itself.
             return Music(id: uri, title: title, subtitle: subtitle, kind: kind, imageURL: SpotifyIDs.artwork(entity.text(3)),
-                         durationMs: seconds * 1000)
+                         durationMs: seconds * 1000, owner: kind == .playlist ? "" : nil)
         }
     }
 }

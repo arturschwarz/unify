@@ -19,6 +19,24 @@ public class YouTubeSoundCloudTests
     });
 
     [Fact]
+    public void PlaylistsAreReadFromASearch()
+    {
+        static JsonObject Found(string browseId, string title) => Make.Json(new
+        {
+            musicResponsiveListItemRenderer = new
+            {
+                flexColumns = new[] { Flex(Make.Runs(title)), Flex(Make.Runs("Redlist", " • ", "354M views")) },
+                thumbnail = new { musicThumbnailRenderer = new { thumbnail = new { thumbnails = new[] { new { url = "https://yt3.example/cover=s192" } } } } },
+                navigationEndpoint = new { browseEndpoint = new { browseId } },
+            },
+        });
+        var rows = YouTubeParsing.PlaylistRows(new JsonArray(Found("VLPL90s", "90's Hits"), Found("VLPL90s", "90's Hits"), Found("VLSE", "Episodes"), Found("UCartist", "An artist"), Row("A song", "abc", [["Someone"]])));
+        var playlist = Assert.Single(rows);
+        Assert.Equal((YouTubeIds.Playlist + "PL90s", "90's Hits", "Redlist • 354M views", MusicKind.Playlist), (playlist.Id, playlist.Title, playlist.Subtitle, playlist.Kind));
+        Assert.NotNull(playlist.ImageUrl);
+    }
+
+    [Fact]
     public void FailuresSayWhy()
     {
         Assert.True(YouTubeFailure.IsBotCheck("Sign in to confirm you’re not a bot"));

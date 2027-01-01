@@ -13,6 +13,8 @@ public sealed class AppModel
     private const string CoversKey = "library.playlistCovers", ProfileKey = "spotify.profile";
     /// How many artists a search shows at most.
     public const int SearchedArtists = 12;
+    /// How many playlists of each service a search shows at most.
+    public const int SearchedPlaylists = 12;
 
     // Pages
 
@@ -804,15 +806,16 @@ public sealed class AppModel
 
     // Searching
 
-    public sealed record SearchResult(IReadOnlyList<Music> Tracks, IReadOnlyList<Music> Artists, IReadOnlyList<string> Errors);
+    public sealed record SearchResult(IReadOnlyList<Music> Tracks, IReadOnlyList<Music> Artists, IReadOnlyList<Music> Playlists, IReadOnlyList<string> Errors);
 
     /// Searches the chosen services at once; a service that fails leaves the others' results. With
     /// `File`, the audio files on this PC whose title, artist or album hold every word come first.
-    /// The artists are those of Spotify's results, whose pages the app shows in full.
+    /// The artists are those of Spotify's results, whose pages the app shows in full; the playlists are public
+    /// ones of Spotify and YouTube Music.
     public async Task<SearchResult> Search(string query, IReadOnlySet<MusicSource> sources)
     {
         var text = query.Trim();
-        if (text.Length == 0) return new([], [], []);
+        if (text.Length == 0) return new([], [], [], []);
         var tracks = new List<Music>();
         if (sources.Contains(MusicSource.File))
         {
@@ -827,9 +830,13 @@ public sealed class AppModel
         var answers = await Task.WhenAll(
             Ask("Spotify", sources.Contains(MusicSource.Spotify) && SpotifyUser is not null, () => SpotifyCatalog.Shared.Search(text)),
             Ask("YouTube Music", sources.Contains(MusicSource.YoutubeMusic), () => YouTubeMusic.Shared.Search(text)),
-            Ask("SoundCloud", sources.Contains(MusicSource.SoundCloud), () => SoundCloud.Shared.SearchTracks(text)));
+            Ask("SoundCloud", sources.Contains(MusicSource.SoundCloud), () => SoundCloud.Shared.SearchTracks(text)),
+            // An extra, like the music videos among the songs: without it the songs still show.
+            Ask("YouTube Music playlists", sources.Contains(MusicSource.YoutubeMusic), () => YouTubeMusic.Shared.SearchPlaylists(text)));
+        IEnumerable<Music> Playlists(int answer) => answers[answer].Found.Where(item => item.Kind == MusicKind.Playlist).Take(SearchedPlaylists);
         tracks.AddRange(answers.SelectMany(answer => answer.Found).Where(item => item.Kind == MusicKind.Track));
-        return new(tracks, answers[0].Found.Where(item => item.Kind == MusicKind.Artist).Take(SearchedArtists).ToList(), answers.Select(answer => answer.Error).OfType<string>().ToList());
+        return new(tracks, answers[0].Found.Where(item => item.Kind == MusicKind.Artist).Take(SearchedArtists).ToList(), Playlists(0).Concat(Playlists(3)).ToList(),
+            answers.Take(3).Select(answer => answer.Error).OfType<string>().ToList());
     }
 
     // Spotify

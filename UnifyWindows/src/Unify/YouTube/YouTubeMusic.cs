@@ -58,6 +58,7 @@ public sealed class YouTubeMusic
     private const string MusicApiKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
     private const string SongsFilter = "EgWKAQIIAWoKEAoQAxAEEAkQBQ%3D%3D";
     private const string VideosFilter = "EgWKAQIQAWoKEAoQAxAEEAkQBQ%3D%3D";
+    private const string PlaylistsFilter = "EgWKAQIoAWoKEAoQAxAEEAkQBQ%3D%3D";
     private const string VisitorKey = "youtube.visitor", AccountTracksKey = "youtube.accountTracks";
     private const string TimestampPattern = @"(?:signatureTimestamp|sts)\s*[=:]\s*(\d{5,6})";
 
@@ -118,6 +119,10 @@ public sealed class YouTubeMusic
     });
 
     private static JsonObject Searching(string query, string filter) => new() { ["query"] = query, ["params"] = filter };
+
+    /// The public playlists a search for [query] finds.
+    public Task<List<Music>> SearchPlaylists(string query) =>
+        Task.Run(async () => YouTubeParsing.PlaylistRows(await MusicRequest("search", Searching(query, PlaylistsFilter))));
 
     /// The artists credited by the songs a search for [query] finds, with their YouTube Music pages.
     public Task<List<ArtistLink>> SearchArtistLinks(string query) =>

@@ -58,6 +58,22 @@ object YouTubeParsing {
         return rows
     }
 
+    /** Every playlist among a search answer's rows. */
+    fun playlistRows(response: Any?): List<Music> {
+        val rows = mutableListOf<Music>()
+        walkJSON(response) { node ->
+            val renderer = node.obj("musicResponsiveListItemRenderer") ?: return@walkJSON
+            val browseID = renderer.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId") ?: return@walkJSON
+            if (!browseID.startsWith("VL") || browseID.startsWith("VLSE")) return@walkJSON
+            val columns = renderer.objects("flexColumns").map { column -> runs(column).mapNotNull { it.opt("text") as? String }.joinToString("").trim() }
+            val title = columns.firstOrNull()?.ifEmpty { null } ?: return@walkJSON
+            val image = renderer.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.objects("thumbnails")?.lastOrNull()?.str("url")
+            rows.add(Music(id = YouTubeIDs.PLAYLIST + browseID.drop(2), title = title, subtitle = columns.getOrNull(1) ?: "",
+                kind = MusicKind.playlist, imageURL = image?.let { largestImage(it, "") }))
+        }
+        return rows.distinctBy { it.id }
+    }
+
     private fun runs(column: JSONObject?): List<JSONObject> =
         column?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.objects("runs") ?: emptyList()
 

@@ -229,6 +229,15 @@ public class SpotifyTests
     }
 
     [Fact]
+    public void SearchFindsPublicPlaylists()
+    {
+        var albums = "abcd".Select(letter => new string(letter, 40)).ToList();
+        var found = Assert.Single(SpotifyDecoding.Search(Proto(r => r
+            .Message(1, hit => hit.String(1, "spotify:playlist:37i9dQZF1DXbTxeAdrVG2l").String(2, "90s Party").String(3, "spotify:mosaic:" + string.Join(":", albums)).Message(7, p => p.Int(3, 150))))));
+        Assert.Equal((MusicKind.Playlist, "90s Party", "150 songs", "https://mosaic.scdn.co/640/" + string.Concat(albums)), (found.Kind, found.Title, found.Subtitle, found.ImageUrl));
+    }
+
+    [Fact]
     public void SearchLeavesOutVideoEntries()
     {
         var results = SpotifyDecoding.Search(Proto(r => r

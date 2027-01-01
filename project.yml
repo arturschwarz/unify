@@ -73,6 +73,7 @@ targets:
       - path: Unify/App/AppModel.swift
       - path: Unify/App/HomeFeed.swift
       - path: Unify/App/NewMusic.swift
+      - path: Unify/App/MusicSearch.swift
       - path: Unify/UI/Shared
       # The services' logos and the accent colour; the iPhone's own icon is in UnifyiOS.
       - path: Unify/Assets.xcassets
@@ -139,6 +140,7 @@ targets:
       - path: Unify/App/AppModel.swift
       - path: Unify/App/HomeFeed.swift
       - path: Unify/App/NewMusic.swift
+      - path: Unify/App/MusicSearch.swift
       - path: Unify/UI/Shared
     settings:
       base:

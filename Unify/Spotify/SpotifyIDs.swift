@@ -59,11 +59,14 @@ enum SpotifyIDs {
         return URL(string: url)
     }
 
-    /// `spotify:image:{hex}` or an address on Spotify's image hosts.
+    /// `spotify:image:{hex}`, `spotify:mosaic:` with the pictures of four albums (drawn as one), or an address on Spotify's image hosts.
     static func artwork(_ value: String?) -> URL? {
         guard let value else { return nil }
         if let match = value.firstMatch("^spotify:image:([a-fA-F0-9]{40})$") {
             return largestImage("https://i.scdn.co/image/\(match[1].lowercased())")
+        }
+        if value.firstMatch("^spotify:mosaic:[0-9a-f]{40}(:[0-9a-f]{40}){3}$") != nil {
+            return URL(string: "https://mosaic.scdn.co/640/" + value.dropFirst("spotify:mosaic:".count).replacingOccurrences(of: ":", with: ""))
         }
         guard let url = URL(string: value), url.scheme == "https", let host = url.host,
               host == "i.scdn.co" || host == "mosaic.scdn.co" || host.hasSuffix(".spotifycdn.com") else { return nil }

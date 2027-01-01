@@ -29,6 +29,23 @@ enum YouTubeParsing {
         return rows
     }
 
+    /// Every playlist among a search answer's rows.
+    static func playlistRows(_ response: Any) -> [Music] {
+        var rows = [Music]()
+        var seen = Set<String>()
+        walkJSON(response) { node in
+            guard let renderer = node.object("musicResponsiveListItemRenderer"),
+                  let browseID = renderer.object("navigationEndpoint")?.object("browseEndpoint")?.string("browseId"),
+                  browseID.hasPrefix("VL"), !browseID.hasPrefix("VLSE"), seen.insert(browseID).inserted else { return }
+            let columns = renderer.objects("flexColumns").map { runs($0).compactMap { $0["text"] as? String }.joined().trimmed }
+            guard let title = columns.first, !title.isEmpty else { return }
+            let image = renderer.object("thumbnail")?.object("musicThumbnailRenderer")?.object("thumbnail")?.objects("thumbnails").last?.string("url")
+            rows.append(Music(id: YouTubeIDs.playlist + browseID.dropFirst(2), title: title, subtitle: columns.dropFirst().first ?? "",
+                              kind: .playlist, imageURL: image.flatMap { largestImage($0, videoID: "") }))
+        }
+        return rows
+    }
+
     private static func runs(_ column: JSONObject?) -> [JSONObject] {
         column?.object("musicResponsiveListItemFlexColumnRenderer")?.object("text")?.objects("runs") ?? []
     }

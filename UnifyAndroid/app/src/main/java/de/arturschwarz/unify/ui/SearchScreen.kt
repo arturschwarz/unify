@@ -35,12 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -49,23 +44,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import de.arturschwarz.unify.app.AppModel
+import de.arturschwarz.unify.app.MusicSearch
 import de.arturschwarz.unify.app.Page
-import de.arturschwarz.unify.core.Music
-import de.arturschwarz.unify.core.MusicSource
-import kotlinx.coroutines.delay
-
-/** Where a search looks: every source, or one of them. */
-enum class SearchScope(val label: String, val sources: Set<MusicSource>) {
-    all("All", setOf(MusicSource.file, MusicSource.spotify, MusicSource.youtubeMusic, MusicSource.soundCloud)),
-    spotify("Spotify", setOf(MusicSource.spotify)),
-    youtube("YouTube", setOf(MusicSource.youtubeMusic)),
-    soundCloud("SoundCloud", setOf(MusicSource.soundCloud)),
-    files("Files", setOf(MusicSource.file)),
-}
-
-private data class Outcome(val query: String, val tracks: List<Music>, val artists: List<Music>, val errors: List<String>) {
-    val isEmpty: Boolean get() = tracks.isEmpty() && artists.isEmpty()
-}
+import de.arturschwarz.unify.app.SearchScope
 
 /**
  * Searches the files on this phone and the chosen services as the query is typed. It opens from the
@@ -75,31 +56,10 @@ private data class Outcome(val query: String, val tracks: List<Music>, val artis
 fun SearchScreen(onBack: () -> Unit) {
     val model = AppModel
     val palette = Theme.palette
-    var scope by rememberSaveable { mutableStateOf(SearchScope.all) }
-    var outcome by remember { mutableStateOf<Outcome?>(null) }
-    var searching by remember { mutableStateOf(false) }
-    var handledSubmissions by remember { mutableIntStateOf(model.searchSubmissions) }
-    var searchedScope by remember { mutableStateOf(scope) }
-    val spotifyUnavailable = scope == SearchScope.spotify && model.spotifyUser == null
-    val text = model.searchQuery.trim()
-
-    // Changing any part starts a new search and cancels the one under way.
-    LaunchedEffect(text, scope, model.searchSubmissions) {
-        if (text.isEmpty() || spotifyUnavailable) {
-            outcome = null
-            searching = false
-            return@LaunchedEffect
-        }
-        // Typing waits for a pause; Search on the keyboard or a new scope searches at once.
-        val typed = model.searchSubmissions == handledSubmissions && scope == searchedScope
-        if (typed) delay(400)
-        handledSubmissions = model.searchSubmissions
-        searchedScope = scope
-        searching = true
-        val found = model.search(text, scope.sources)
-        outcome = Outcome(text, interleave(found.tracks), found.artists, found.errors)
-        searching = false
-    }
+    val search = model.musicSearch
+    val spotifyUnavailable = search.scope == SearchScope.spotify && model.spotifyUser == null
+    val request = MusicSearch.Request(model.searchQuery.trim(), search.scope, model.searchSubmissions, model.spotifyUser != null)
+    LaunchedEffect(request) { search.run(request, find = model::search) }
 
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (model.searchQuery.isEmpty()) runCatching { focus.requestFocus() } }
@@ -108,7 +68,7 @@ fun SearchScreen(onBack: () -> Unit) {
         // A Material 3 search bar: a full pill on the highest container, the way back at its start.
         TextField(
             value = model.searchQuery, onValueChange = { model.searchQuery = it },
-            placeholder = { Text("Songs, artists or albums") },
+            placeholder = { Text("Songs, artists or playlists") },
             leadingIcon = { IconButton(onClick = onBack) { Icon(Symbols.ArrowBack, "Back") } },
             trailingIcon = {
                 if (model.searchQuery.isNotEmpty()) IconButton(onClick = { model.searchQuery = "" }) { Icon(Symbols.Close, "Clear") }
@@ -124,12 +84,13 @@ fun SearchScreen(onBack: () -> Unit) {
         )
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(SearchScope.entries) { option ->
-                FilterChip(selected = scope == option, onClick = { scope = option }, label = { Text(option.label) },
-                    leadingIcon = if (scope == option) { { Icon(Symbols.Check, null, Modifier.size(FilterChipDefaults.IconSize)) } } else null)
+                FilterChip(selected = search.scope == option, onClick = { search.scope = option }, label = { Text(option.label) },
+                    leadingIcon = if (search.scope == option) { { Icon(Symbols.Check, null, Modifier.size(FilterChipDefaults.IconSize)) } } else null)
             }
         }
         Box(Modifier.fillMaxSize()) {
-            val current = outcome
+            val found = search.outcome
+            val current = found?.results
             when {
                 spotifyUnavailable -> EmptyState(Symbols.ManageAccounts, "Spotify Is Not Connected",
                     "Sign in to Spotify to search its catalogue. Its tracks play through their YouTube Music match.") {
@@ -146,18 +107,19 @@ fun SearchScreen(onBack: () -> Unit) {
                         if (current.artists.isNotEmpty()) {
                             // The artists found, whose pages open from here.
                             item(key = "artists") { Shelf("Artists", current.artists, size = 104.dp) }
-                            if (current.tracks.isNotEmpty()) item(key = "songs") {
-                                Text("Songs", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp))
-                            }
+                        }
+                        if (current.playlists.isNotEmpty()) item(key = "playlists") { Shelf("Playlists", current.playlists, size = 128.dp) }
+                        if (current.tracks.isNotEmpty() && (current.artists.isNotEmpty() || current.playlists.isNotEmpty())) item(key = "songs") {
+                            Text("Songs", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp))
                         }
                         itemsIndexed(current.tracks, key = { index, music -> "$index:${music.id}" }) { index, music ->
                             SwipeableTrack(music) { TrackRow(music, onClick = { de.arturschwarz.unify.playback.Player.play(current.tracks, index) }) }
                         }
                     }
-                    if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (search.searching) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                searching -> Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                search.searching -> Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
                     CircularProgressIndicator()
                     Text("Searching…", color = palette.secondary, modifier = Modifier.padding(top = 8.dp))
                 }
@@ -166,19 +128,11 @@ fun SearchScreen(onBack: () -> Unit) {
                         Text("Try Again")
                     }
                 }
-                current != null -> EmptyState(Symbols.SearchOff, "No Results for “${current.query}”", "Check the spelling or try a new search.")
+                found != null -> EmptyState(Symbols.SearchOff, "No Results for “${found.query}”", "Check the spelling or try a new search.")
                 else -> EmptyState(Symbols.Search, "Search Your Music",
                     if (model.spotifyUser == null) "Find songs in your files, on YouTube Music and on SoundCloud. Sign in to Spotify to search it too."
                     else "Find songs in your files, on Spotify, YouTube Music and SoundCloud. Spotify tracks play through their YouTube Music match.")
             }
         }
     }
-}
-
-/** Songs on this phone first; then the services' results alternate, so each one's best matches come first. */
-private fun interleave(tracks: List<Music>): List<Music> {
-    val groups = listOf(MusicSource.youtubeMusic, MusicSource.spotify, MusicSource.soundCloud).map { source -> tracks.filter { it.source == source } }
-    val merged = tracks.filter { it.isLocalFile }.toMutableList()
-    for (rank in 0 until (groups.maxOfOrNull { it.size } ?: 0)) for (group in groups) group.getOrNull(rank)?.let(merged::add)
-    return merged
 }

@@ -92,6 +92,7 @@ object YouTubeMusic {
     private const val MUSIC_API_KEY = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
     private const val SONGS_FILTER = "EgWKAQIIAWoKEAoQAxAEEAkQBQ%3D%3D"
     private const val VIDEOS_FILTER = "EgWKAQIQAWoKEAoQAxAEEAkQBQ%3D%3D"
+    private const val PLAYLISTS_FILTER = "EgWKAQIoAWoKEAoQAxAEEAkQBQ%3D%3D"
     private const val VISITOR_KEY = "youtube.visitor"
     private const val ACCOUNT_TRACKS_KEY = "youtube.accountTracks"
     private const val TAG = "UnifyPlayback"
@@ -145,6 +146,10 @@ object YouTubeMusic {
         val songRows = YouTubeParsing.trackRows(songs).distinctBy { it.id }
         return YouTubeParsing.mergeVideoUploads(songRows, videos?.let(YouTubeParsing::trackRows) ?: emptyList())
     }
+
+    /** The public playlists a search for [query] finds. */
+    suspend fun searchPlaylists(query: String): List<Music> =
+        YouTubeParsing.playlistRows(musicRequest("search", JSONObject().put("query", query).put("params", PLAYLISTS_FILTER)))
 
     suspend fun searchArtistLinks(query: String): List<YouTubeParsing.ArtistLink> =
         YouTubeParsing.artistLinks(musicRequest("search", JSONObject().put("query", query).put("params", SONGS_FILTER)))

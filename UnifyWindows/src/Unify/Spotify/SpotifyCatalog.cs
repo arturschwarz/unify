@@ -476,11 +476,12 @@ public static class SpotifyDecoding
             {
                 MusicKind.Track => string.Join(", ", track?.Messages(4).Select(artist => artist.Text(2)).OfType<string>() ?? []),
                 MusicKind.Album => string.Join(", ", entity.Message(6)?.Texts(1) ?? []),
-                MusicKind.Playlist => entity.Message(7)?.Text(5) ?? "",
+                MusicKind.Playlist => entity.Message(7)?.Number(3) is { } count ? Format.SongCount((int)count) : "",
                 _ => "Artist",
             };
             var seconds = Math.Clamp(track?.Message(18)?.Number(1) ?? 0, 0, 2_000_000);
-            hits.Add(new(uri, title, subtitle, known, SpotifyIds.Artwork(entity.Text(3)), (int)seconds * 1000));
+            // The answer does not name a playlist's owner; its page counts the songs itself.
+            hits.Add(new(uri, title, subtitle, known, SpotifyIds.Artwork(entity.Text(3)), (int)seconds * 1000, Owner: known == MusicKind.Playlist ? "" : null));
         }
         return hits;
     }

@@ -569,13 +569,14 @@ object SpotifyDecoding {
             val subtitle = when (kind) {
                 MusicKind.track -> track?.messages(4)?.mapNotNull { it.text(2) }?.joinToString(", ") ?: ""
                 MusicKind.album -> entity.message(6)?.texts(1)?.joinToString(", ") ?: ""
-                MusicKind.playlist -> entity.message(7)?.text(5) ?: ""
+                MusicKind.playlist -> entity.message(7)?.number(3)?.let { formatSongCount(it.toInt()) } ?: ""
                 MusicKind.artist -> "Artist"
             }
             if (!seen.add(uri)) return@mapNotNull null
             val seconds = (track?.message(18)?.number(1) ?: 0).coerceIn(0, 2_000_000)
+            // The answer does not name a playlist's owner; its page counts the songs itself.
             Music(id = uri, title = title, subtitle = subtitle, kind = kind, imageURL = SpotifyIDs.artwork(entity.text(3)),
-                durationMs = (seconds * 1000).toInt())
+                durationMs = (seconds * 1000).toInt(), owner = if (kind == MusicKind.playlist) "" else null)
         }
     }
 }
@@ -639,6 +640,10 @@ object SpotifyIDs {
     fun artwork(value: String?): String? {
         value ?: return null
         value.firstMatch("^spotify:image:([a-fA-F0-9]{40})$")?.let { return largestImage("https://i.scdn.co/image/${it[1].lowercase()}") }
+        // The pictures of four albums, drawn as one.
+        if (value.firstMatch("^spotify:mosaic:[0-9a-f]{40}(:[0-9a-f]{40}){3}$") != null) {
+            return "https://mosaic.scdn.co/640/" + value.removePrefix("spotify:mosaic:").replace(":", "")
+        }
         val host = runCatching { java.net.URI(value) }.getOrNull()?.takeIf { it.scheme == "https" }?.host ?: return null
         if (host != "i.scdn.co" && host != "mosaic.scdn.co" && !host.endsWith(".spotifycdn.com")) return null
         return largestImage(value)

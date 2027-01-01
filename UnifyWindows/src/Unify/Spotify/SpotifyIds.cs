@@ -57,6 +57,8 @@ public static class SpotifyIds
     {
         if (value is null) return null;
         if (value.FirstMatch("^spotify:image:([a-fA-F0-9]{40})$") is { } match) return LargestImage("https://i.scdn.co/image/" + match[1].ToLowerInvariant());
+        // The pictures of four albums, drawn as one.
+        if (value.FirstMatch("^spotify:mosaic:[0-9a-f]{40}(:[0-9a-f]{40}){3}$") is not null) return "https://mosaic.scdn.co/640/" + value["spotify:mosaic:".Length..].Replace(":", "");
         if (!System.Uri.TryCreate(value, UriKind.Absolute, out var url) || url.Scheme != "https") return null;
         return url.Host is "i.scdn.co" or "mosaic.scdn.co" || url.Host.EndsWith(".spotifycdn.com") ? LargestImage(value) : null;
     }

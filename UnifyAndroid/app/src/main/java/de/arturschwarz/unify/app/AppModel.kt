@@ -60,12 +60,6 @@ import java.util.UUID
 /** An artist whose page is opened: by name, with what tells their Spotify artist apart from others of that name. */
 data class ArtistRef(val name: String, val spotifyID: String? = null, val track: String? = null)
 
-/**
- * What a search found: the songs, the artists (those of Spotify's results, whose pages the app shows
- * in full) and a message for each service that failed.
- */
-data class SearchResults(val tracks: List<Music>, val artists: List<Music>, val errors: List<String>)
-
 /** Songs on their way to a playlist, while the playlist is chosen. */
 data class PlaylistAddition(val tracks: List<Music>, val id: String = UUID.randomUUID().toString())
 
@@ -145,6 +139,8 @@ object AppModel {
     /** The text of the search field, kept while other pages are shown. */
     var searchQuery by mutableStateOf("")
     var searchSubmissions by mutableIntStateOf(0)
+    /** The search page's scope and results, kept while other pages are shown. */
+    val musicSearch = MusicSearch()
     var spotifyUser: String? by mutableStateOf(null)
         private set
     var spotifyProfile: SpotifyProfile? by mutableStateOf(null)
@@ -854,7 +850,7 @@ object AppModel {
     /** Searches the chosen services at once; a service that fails leaves the others' results. Audio files on this phone come first. */
     suspend fun search(query: String, sources: Set<MusicSource>): SearchResults {
         val text = query.trim()
-        if (text.isEmpty()) return SearchResults(emptyList(), emptyList(), emptyList())
+        if (text.isEmpty()) return SearchResults()
         val files = if (MusicSource.file in sources) LocalFiles.tracks.let { all -> TrackSearch.places(all, text).map { all[it] } } else emptyList()
         val spotifyOn = MusicSource.spotify in sources && spotifyUser != null
         val results = coroutineScope {
@@ -862,27 +858,36 @@ object AppModel {
                 "Spotify" to async { if (spotifyOn) runCatching { SpotifyCatalog.search(text) } else Result.success(emptyList()) },
                 "YouTube Music" to async { if (MusicSource.youtubeMusic in sources) runCatching { YouTubeMusic.search(text) } else Result.success(emptyList()) },
                 "SoundCloud" to async { if (MusicSource.soundCloud in sources) runCatching { SoundCloud.searchTracks(text) } else Result.success(emptyList()) },
+                // An extra, like the music videos among the songs: without it the songs still show.
+                PLAYLISTS to async {
+                    if (MusicSource.youtubeMusic in sources) runCatching { YouTubeMusic.searchPlaylists(text) } else Result.success(emptyList())
+                },
             ).map { (label, result) -> label to result.await() }
         }
         val tracks = mutableListOf<Music>()
         var artists = emptyList<Music>()
+        val playlists = mutableListOf<Music>()
         val errors = mutableListOf<String>()
         for ((label, result) in results) {
             result.onSuccess { found ->
                 tracks += found.filter { it.kind == MusicKind.track }
                 if (label == "Spotify") artists = found.filter { it.kind == MusicKind.artist }.take(SEARCHED_ARTISTS)
+                playlists += found.filter { it.kind == MusicKind.playlist }.take(SEARCHED_PLAYLISTS)
             }
             result.onFailure {
                 if (it is CancellationException) throw it
                 android.util.Log.w("UnifySearch", "$label search failed", it)
-                errors.add("$label: ${it.message ?: it.javaClass.simpleName}")
+                if (label != PLAYLISTS) errors.add("$label: ${it.message ?: it.javaClass.simpleName}")
             }
         }
-        return SearchResults(files + tracks, artists, errors)
+        return SearchResults(SearchResults.interleave(files + tracks), artists, SearchResults.interleave(playlists), errors)
     }
 
     /** How many artists a search shows at most. */
     private const val SEARCHED_ARTISTS = 12
+    /** How many playlists of each service a search shows at most. */
+    private const val SEARCHED_PLAYLISTS = 12
+    private const val PLAYLISTS = "YouTube Music playlists"
 
     // Spotify
 

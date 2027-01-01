@@ -29,6 +29,23 @@ public static class YouTubeParsing
         JsonReading.Walk(response).Select(node => node.Obj("musicResponsiveListItemRenderer")).OfType<JsonObject>()
             .Select(TrackRow).OfType<Music>().ToList();
 
+    /// Every playlist among a search answer's rows.
+    public static List<Music> PlaylistRows(JsonNode? response)
+    {
+        var rows = new List<Music>();
+        foreach (var node in JsonReading.Walk(response))
+        {
+            if (node.Obj("musicResponsiveListItemRenderer") is not { } renderer) continue;
+            var browseId = renderer.Obj("navigationEndpoint").Obj("browseEndpoint").Str("browseId") ?? "";
+            if (!browseId.StartsWith("VL") || browseId.StartsWith("VLSE")) continue;
+            var columns = renderer.Objs("flexColumns").Select(column => string.Concat(Runs(column).Select(run => JsonReading.Text(run["text"]))).Trim()).ToList();
+            if (columns.FirstOrDefault() is not { Length: > 0 } title) continue;
+            var image = renderer.Obj("thumbnail").Obj("musicThumbnailRenderer").Obj("thumbnail").Objs("thumbnails").LastOrDefault().Str("url");
+            rows.Add(new Music(YouTubeIds.Playlist + browseId[2..], title, columns.ElementAtOrDefault(1) ?? "", MusicKind.Playlist, image is null ? null : LargestImage(image, "")));
+        }
+        return rows.DistinctBy(playlist => playlist.Id).ToList();
+    }
+
     private static List<JsonObject> Runs(JsonObject? column) =>
         column.Obj("musicResponsiveListItemFlexColumnRenderer").Obj("text").Objs("runs");
 
