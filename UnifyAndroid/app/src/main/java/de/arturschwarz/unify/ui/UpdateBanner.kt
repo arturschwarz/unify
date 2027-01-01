@@ -71,12 +71,12 @@ fun UpdateBanner() {
             }
             if (problem != null) Text(problem, style = MaterialTheme.typography.bodyMedium, color = scheme.error)
             when (state) {
-                is UpdateState.Available -> BannerButton("Download", Symbols.Download, onClick = Updater::download)
+                is UpdateState.Available -> BannerButton("Download", Symbols.Download, onClick = { Updater.download() })
                 is UpdateState.Downloading -> LinearProgressIndicator(progress = { state.fraction },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), color = scheme.primary, trackColor = scheme.surfaceContainerHighest)
                 is UpdateState.Ready -> BannerButton("Restart", Symbols.Reset) { Updater.installAndRestart(context) }
                 is UpdateState.Installing -> BannerButton("Installing…", null, busy = true, onClick = {})
-                is UpdateState.Failed -> BannerButton("Try Again", Symbols.Refresh, onClick = Updater::download)
+                is UpdateState.Failed -> BannerButton("Try Again", Symbols.Refresh, onClick = { Updater.download() })
                 UpdateState.None -> {}
             }
         }

@@ -29,7 +29,7 @@ public sealed class HomePage : UserControl
 
     public HomePage()
     {
-        var refresh = Buttons.Push("Refresh", () => _ = Model.Home.Refresh(force: true), icon: "refresh");
+        var refresh = Buttons.Push("Refresh", () => { Updater.Shared.CheckSoon(); _ = Model.Home.Refresh(force: true); }, icon: "refresh");
         refresh.Track(_ => refresh.IsEnabled = !Model.Home.Loading);
         var header = UI.Row(0, UI.Text(HomePicks.Greeting(DateTime.Now.Hour), Fonts.LargeTitle, FontWeight.Bold), UI.Spacer(), refresh);
         // Each part is drawn again on its own.

@@ -262,8 +262,7 @@ release, Unify may not be allowed to read your saved sign-ins: sign in again in 
 1. **Download** `Unify-<version>-windows.zip` from the
    [latest release](https://github.com/arturschwarz/unify/releases/latest).
 2. **Unzip it** and put the `Unify` folder where it can stay, such as
-   `C:\Users\<you>\AppData\Local\Programs`. To update itself, Unify must be allowed to change that
-   folder, so `C:\Program Files` is not a good place.
+   `C:\Users\<you>\AppData\Local\Programs`. Unify updates itself there without an administrator.
 3. **Open `Unify.exe`** in it. If Windows says it protected your PC, choose **More info**, then **Run
    anyway**: this copy is not signed.
 4. **Sign in** to the services you use, in the introduction or later in **Settings › Account
@@ -274,7 +273,9 @@ Windows 10 lacks it, install it from
 [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 **Updating:** Unify updates itself. When a new version is out, a button appears next to your profile
-picture: click it to download the update, and once more to restart Unify with it. To update by hand,
+picture: click it to download the update, and once more to restart Unify with it. If Unify is in a folder
+that only an administrator may change, such as `C:\Program Files`, the update goes to
+`C:\Users\<you>\AppData\Local\Programs\Unify`, and your shortcuts open it from there. To update by hand,
 quit Unify from its icon in the system tray and replace the folder. Your playlists, history,
 downloads and settings are kept elsewhere and stay where they are.
 

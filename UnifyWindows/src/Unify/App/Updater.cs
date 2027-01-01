@@ -51,6 +51,8 @@ public sealed class Updater
     private bool started;
     /// A check under way: another is not started beside it.
     private bool checking;
+    /// The version last downloaded without being asked for, and when it was tried.
+    private (string Version, DateTime At)? tried;
     /// The latest release as GitHub last gave it, with its ETag. Asked again with it, an unchanged release
     /// answers 304, which GitHub does not count against the hourly limit for requests without an account; so
     /// asking at every song start costs nothing while there is no new release.
@@ -129,6 +131,15 @@ public sealed class Updater
     /// that waits for a restart; a check that fails (offline, GitHub's limit) changes nothing.
     public async Task Check()
     {
+        await AskForRelease();
+        // By itself, if that is chosen in Settings.
+        if (!Settings.Shared.Get(Preferences.DownloadsUpdates, false) || state.Peek is not UpdateState.Available { Release: var release } || !UpdateRules.TriesByItself(release.Version, tried, DateTime.UtcNow)) return;
+        tried = (release.Version, DateTime.UtcNow);
+        Download(byItself: true);
+    }
+
+    private async Task AskForRelease()
+    {
         if (checking || state.Peek is UpdateState.Downloading) return;
         checking = true;
         try
@@ -144,7 +155,7 @@ public sealed class Updater
         finally { checking = false; }
     }
 
-    /// Checks once, without waiting for it: when a song starts.
+    /// Checks once, without waiting for it: when a song starts, or Home is refreshed.
     public void CheckSoon() { if (started) _ = Check(); }
 
     /// The latest release, from GitHub or, when it answers that nothing changed, as last read.
@@ -174,8 +185,9 @@ public sealed class Updater
 
     // Downloading
 
-    /// Downloads the release's zip, checks it, and unpacks the app in it, ready for a restart.
-    public async void Download()
+    /// Downloads the release's zip, checks it, and unpacks the app in it, ready for a restart. A download that
+    /// Unify started [byItself] fails quietly: the update is offered as before.
+    public async void Download(bool byItself = false)
     {
         if (state.Peek is not (UpdateState.Available or UpdateState.Failed)) return;
         var release = state.Peek.Release;
@@ -198,7 +210,7 @@ public sealed class Updater
         catch (Exception error)
         {
             Log.Note("update download: " + error.Message);
-            State = new UpdateState.Failed(release, error.Message);
+            State = byItself ? new UpdateState.Available(release) : new UpdateState.Failed(release, error.Message);
         }
     }
 
@@ -262,17 +274,18 @@ public sealed class Updater
 
     // Installing
 
-    /// Quits, and has the new app put itself where this one is and open again.
+    /// Quits, and has the new app put itself where this one is and open again; or in the user's own programs,
+    /// where this one may not be changed without an administrator.
     public void InstallAndRelaunch()
     {
         if (state.Peek is not UpdateState.Ready ready) return;
         var current = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
-        if (!UpdateInstaller.CanWrite(current))
+        if (UpdateInstaller.Target(current, UpdateInstaller.Home) is not { } target)
         {
             State = new UpdateState.Failed(ready.Release, $"Unify cannot replace itself in {current}. Download the update from GitHub and put it in place.");
             return;
         }
-        try { using var _ = Process.Start(UpdateInstaller.Command(ready.Folder, Environment.ProcessId, current)); }
+        try { using var _ = Process.Start(UpdateInstaller.Command(ready.Folder, Environment.ProcessId, target, current)); }
         catch (Exception error)
         {
             State = new UpdateState.Failed(ready.Release, "The update could not start: " + error.Message);
@@ -306,7 +319,11 @@ public sealed class Updater
 
 /// Putting a downloaded version in place of the one installed. Windows keeps a running program's files, so
 /// the new copy does it, from where it was unpacked, once the old one has ended:
-/// `Unify.exe --install <process> <folder>`. Versions out there call it so: the arguments must stay.
+/// `Unify.exe --install <process> <folder>`. Versions out there call it so: the arguments must stay. One more may
+/// follow: the folder of the old version, where that is another, to open should the new one not get in place.
+///
+/// A folder such as C:\Program Files may only be changed by an administrator. The new version then goes to
+/// `Home`, which is the user's own, and the old one, left where it is, opens it from then on: shortcuts stay good.
 public static class UpdateInstaller
 {
     public const string Argument = "--install";
@@ -314,27 +331,66 @@ public static class UpdateInstaller
     /// The names of the files Unify came with, one a line, written by scripts/publish.sh.
     internal const string FileList = "files.txt";
 
-    internal static ProcessStartInfo Command(string package, int process, string target) =>
+    /// Where Windows keeps the programs of one user, which needs no administrator.
+    internal static string Home => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Unify");
+
+    /// Where an update of the app in [current] goes: there, or to [home] if it may not be changed. Null if neither may.
+    internal static string? Target(string current, string home)
+    {
+        if (CanWrite(current)) return current;
+        try { Directory.CreateDirectory(home); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+        return CanWrite(home) ? home : null;
+    }
+
+    /// The program in [home], when an update of the app in [current], which is at [version], went there. An app
+    /// that may change its own folder is updated in it; so one run as administrator opens nothing of the user's.
+    internal static string? Moved(string current, string home, string version)
+    {
+        var program = Path.Combine(home, Program);
+        if (IsSame(current, home) || !File.Exists(program) || !IsWhole(home) || CanWrite(current)) return null;
+        try { return AssemblyName.GetAssemblyName(Path.Combine(home, "Unify.dll")).Version?.ToString(3) is { } there && UpdateRules.IsNewer(there, version) ? program : null; }
+        catch (Exception error) when (error is IOException or BadImageFormatException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static bool IsSame(string a, string b) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase);
+
+    /// Opens the newer version in `Home` in place of this one, if an update went there.
+    internal static bool HandsOver(string[] args)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            if (Moved(AppContext.BaseDirectory, Home, Updater.CurrentVersion) is not { } program) return false;
+            using var _ = Process.Start(new ProcessStartInfo(program, args) { UseShellExecute = false, WorkingDirectory = Home });
+            return true;
+        }
+        catch (Exception error) { Log.Note("update: the newer version did not open: " + error.Message); return false; }
+    }
+
+    internal static ProcessStartInfo Command(string package, int process, string target, string current) =>
         // Not in the folder to be replaced, nor in the one unpacked, which is deleted later.
-        new(Path.Combine(package, Program), [Argument, process.ToString(), target]) { UseShellExecute = false, WorkingDirectory = AppFiles.Root };
+        new(Path.Combine(package, Program), IsSame(target, current) ? [Argument, process.ToString(), target] : [Argument, process.ToString(), target, current])
+        { UseShellExecute = false, WorkingDirectory = AppFiles.Root };
 
     /// Does what the arguments ask, if they ask for an installation at all.
     internal static bool Handles(string[] args)
     {
-        if (args is not [Argument, var process, var target] || !int.TryParse(process, out var id)) return false;
+        if (args is not [Argument, var process, var target, .. var rest] || rest.Length > 1 || !int.TryParse(process, out var id)) return false;
         Install(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), id, target, file =>
-            Process.Start(new ProcessStartInfo(file) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(file) })?.Dispose());
+            Process.Start(new ProcessStartInfo(file) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(file) })?.Dispose(), rest.FirstOrDefault());
         return true;
     }
 
     /// Waits for [process] to end, puts the files of [package] in [target], the old ones back if that fails,
-    /// and opens with [open] what is there.
-    internal static void Install(string package, int process, string target, Action<string> open)
+    /// and opens with [open] what is there, or the version in [current] if nothing is.
+    internal static void Install(string package, int process, string target, Action<string> open, string? current = null)
     {
         if (!Ended(process, TimeSpan.FromMinutes(1))) { Log.Note("update: Unify did not quit"); return; }
         try { Swap(package, target); }
         catch (Exception error) { Log.Note("update: " + error.Message); }
-        try { open(Path.Combine(target, Program)); }
+        try { open(Path.Combine(current is null || File.Exists(Path.Combine(target, Program)) ? target : current, Program)); }
         catch (Exception error) { Log.Note("update: Unify did not open: " + error.Message); }
     }
 
@@ -432,6 +488,11 @@ public static class UpdateInstaller
 /// The rules of updating, apart from the network.
 public static class UpdateRules
 {
+    /// Whether [version] is downloaded without being asked for: at once, and after a failure an hour later at the
+    /// earliest, as a check may come with every song.
+    public static bool TriesByItself(string version, (string Version, DateTime At)? last, DateTime now) =>
+        last is not { } before || before.Version != version || now - before.At >= TimeSpan.FromHours(1);
+
     /// Whether version [a] comes after [b], number by number ("1.10.0" after "1.9.2").
     public static bool IsNewer(string a, string b)
     {

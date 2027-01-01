@@ -12,6 +12,16 @@ namespace Unify.Tests;
 /// latest release and checks it as an update would, without installing anything.
 public class UpdaterTests : FolderTest
 {
+    [Fact]
+    public void AFailedDownloadIsNotTriedByItselfWithEverySong()
+    {
+        var now = DateTime.UtcNow;
+        Assert.True(UpdateRules.TriesByItself("1.3.0", null, now));
+        Assert.False(UpdateRules.TriesByItself("1.3.0", ("1.3.0", now.AddMinutes(-1)), now));
+        Assert.True(UpdateRules.TriesByItself("1.3.0", ("1.3.0", now.AddHours(-1)), now));
+        Assert.True(UpdateRules.TriesByItself("1.4.0", ("1.3.0", now), now));
+    }
+
     private const string Sum = "4C7481216EE599A24804F8F7A33BB63AE7001A8BCB432A3EFA4A6CE4E354B849";
     private const string Notes = $"""
         **All your music.**
@@ -214,7 +224,47 @@ public class UpdaterTests : FolderTest
         Assert.False(UpdateInstaller.Handles([]));
         Assert.False(UpdateInstaller.Handles([LaunchAtLogin.Argument]));
         Assert.False(UpdateInstaller.Handles([UpdateInstaller.Argument, "x", "y"]));
-        Assert.Equal([UpdateInstaller.Argument, "12", "C:\\My Apps\\Unify"], UpdateInstaller.Command(In("new"), 12, "C:\\My Apps\\Unify").ArgumentList);
+        // As the versions out there call it, unless the app moves.
+        Assert.Equal([UpdateInstaller.Argument, "12", "C:\\My Apps\\Unify"], UpdateInstaller.Command(In("new"), 12, "C:\\My Apps\\Unify", "C:\\My Apps\\Unify").ArgumentList);
+        Assert.Equal([UpdateInstaller.Argument, "12", "C:\\Home", "C:\\Old"], UpdateInstaller.Command(In("new"), 12, "C:\\Home", "C:\\Old").ArgumentList);
+    }
+
+    [Fact]
+    public void AProtectedFolderIsLeftAloneAndTheUpdateOpensFromTheUsersOwn()
+    {
+        // Another way to protect a folder would be needed on Windows, where these tests do not run.
+        if (OperatingSystem.IsWindows()) return;
+        var current = Folders("Program Files", ("Unify.exe", "old"));
+        var home = In("Programs", "Unify");
+        Assert.Equal(current, UpdateInstaller.Target(current, home));
+        Assert.False(Directory.Exists(home));
+        File.SetUnixFileMode(current, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.Equal(home, UpdateInstaller.Target(current, home));
+            Assert.Null(UpdateInstaller.Moved(current, home, "0.0.1"));
+
+            using var ended = Process.Start(new ProcessStartInfo("dotnet", "--version") { RedirectStandardOutput = true })!;
+            ended.WaitForExit();
+            string? opened = null;
+            // Nothing could be put in place: the old one opens again.
+            UpdateInstaller.Install(In("missing"), ended.Id, home, file => opened = file, current);
+            Assert.Equal(Path.Combine(current, "Unify.exe"), opened);
+
+            var package = Folders("new", ("Unify.exe", "new"), ("files.txt", "Unify.exe\nUnify.dll\nfiles.txt\n"));
+            File.Copy(typeof(App).Assembly.Location, Path.Combine(package, "Unify.dll"));
+            UpdateInstaller.Install(package, ended.Id, home, file => opened = file, current);
+            Assert.Equal(Path.Combine(home, "Unify.exe"), opened);
+            Assert.Equal("old", File.ReadAllText(Path.Combine(current, "Unify.exe")));
+
+            Assert.Equal(opened, UpdateInstaller.Moved(current, home, "0.0.1"));
+            Assert.Null(UpdateInstaller.Moved(current, home, Updater.CurrentVersion));
+            Assert.Null(UpdateInstaller.Moved(home, home, "0.0.1"));
+            File.Delete(Path.Combine(home, "Unify.dll"));
+            Assert.Null(UpdateInstaller.Moved(current, home, "0.0.1"));
+        }
+        finally { File.SetUnixFileMode(current, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        Assert.Null(UpdateInstaller.Moved(current, home, "0.0.1"));
     }
 
     [LiveFact]

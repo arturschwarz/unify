@@ -105,6 +105,8 @@ object Preferences {
     const val EQUALIZER_GAINS = "equalizer.gains"
     /** Whether the song that was playing when Unify was closed plays on by itself at the next launch. */
     const val RESUME_AT_LAUNCH = "player.resumeAtLaunch"
+    /** Whether a new version is downloaded by itself, ready for a restart. Off unless turned on. */
+    const val DOWNLOADS_UPDATES = "update.automatic"
     /** How many seconds the end of a song and the start of the next overlap; 0 for none. */
     const val CROSSFADE = "player.crossfade"
     /** Whether the introduction shown at the first launch was finished or skipped. */

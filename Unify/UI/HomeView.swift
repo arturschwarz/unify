@@ -36,6 +36,7 @@ struct HomeView: View {
                 .font(.largeTitle.bold())
             Spacer()
             Button {
+                Updater.shared.checkSoon()
                 Task { await model.home.refresh(force: true) }
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")

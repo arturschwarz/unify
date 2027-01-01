@@ -12,6 +12,8 @@
   `../scripts/release-windows.sh` makes the zip for a GitHub release and prints the SHA-256 line its notes need.
 - Updates (`App/Updater.cs`): the new version's own `Unify.exe --install <process> <folder>` puts it in place. Installed
   versions call it that way and look for `Unify-<version>-windows.zip`, holding a `Unify` folder: neither may change.
+  Where the app's folder needs an administrator, the update goes to `%LOCALAPPDATA%\Programs\Unify` and the old copy
+  opens that one.
 - `tools/Screens` draws every screen with made-up data, without a display. `tools/TokenCheck` makes YouTube's tokens in
   the hidden web page, which the tests cannot do.
 - The identifier `de.arturschwarz.unify` and the data folder `%LOCALAPPDATA%\Unify` stay as they are.

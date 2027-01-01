@@ -173,7 +173,7 @@ struct UpdateButton: View {
             EmptyView()
         case .available(let release):
             control("arrow.down.circle.fill", tint: Theme.ink, label: "Download Unify \(release.version)",
-                    help: "Unify \(release.version) is available. Click to download it.", action: updater.download)
+                    help: "Unify \(release.version) is available. Click to download it.", action: { updater.download() })
         case .downloading(let release, let fraction):
             ProgressRing(fraction: fraction)
                 .scaleEffect(1.3)
@@ -187,7 +187,7 @@ struct UpdateButton: View {
                     help: "Unify \(release.version) is ready. Click to restart Unify with it.", action: updater.installAndRelaunch)
         case .failed(let release, let message):
             control("exclamationmark.arrow.circlepath", tint: .orange, label: "Update Failed",
-                    help: "Unify \(release.version) could not be installed: \(message) Click to try again.", action: updater.download)
+                    help: "Unify \(release.version) could not be installed: \(message) Click to try again.", action: { updater.download() })
         }
     }
 

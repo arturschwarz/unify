@@ -43,6 +43,8 @@ final class Updater {
     private(set) var changelog: (version: String, notes: String)?
 
     @ObservationIgnored private var started = false
+    /// The version last downloaded without being asked for, and when it was tried.
+    @ObservationIgnored private var tried: (version: String, at: Date)?
     /// A check under way: another is not started beside it.
     @ObservationIgnored private var checking = false
     /// The latest release as GitHub last gave it, with its ETag. Asked again with it, an unchanged
@@ -98,6 +100,16 @@ final class Updater {
     /// Asks GitHub for the latest release. A newer one shows the update button, also in place of an older
     /// one that waits for a restart; a check that fails (offline, GitHub's limit) changes nothing.
     func check() async {
+        await askForRelease()
+        // By itself, if that is chosen in Settings.
+        if UserDefaults.standard.bool(forKey: Preferences.downloadsUpdates), case .available(let release) = state,
+           UpdateRules.triesByItself(release.version, last: tried) {
+            tried = (release.version, Date())
+            download(byItself: true)
+        }
+    }
+
+    private func askForRelease() async {
         if case .downloading = state { return }
         guard !checking else { return }
         checking = true
@@ -113,7 +125,7 @@ final class Updater {
         }
     }
 
-    /// Checks once, without waiting for it: when a song starts.
+    /// Checks once, without waiting for it: when a song starts, or Home is refreshed.
     func checkSoon() {
         Task { await check() }
     }
@@ -133,8 +145,9 @@ final class Updater {
 
     // MARK: Downloading
 
-    /// Downloads the release's disk image, checks it, and takes the app out of it, ready for a restart.
-    func download() {
+    /// Downloads the release's disk image, checks it, and takes the app out of it, ready for a restart. One
+    /// that Unify started `byItself` fails quietly: the update is offered as before.
+    func download(byItself: Bool = false) {
         let release: UnifyRelease
         switch state {
         case .available(let found), .failed(let found, _): release = found
@@ -160,7 +173,7 @@ final class Updater {
                 UserDefaults.standard.set(try? JSONEncoder().encode(release), forKey: Self.readyKey)
                 state = .ready(release, app: app)
             } catch {
-                state = .failed(release, message: error.localizedDescription)
+                state = byItself ? .available(release) : .failed(release, message: error.localizedDescription)
             }
         }
     }
@@ -337,6 +350,13 @@ enum UpdateRules {
             if x != y { return x > y }
         }
         return false
+    }
+
+    /// Whether [version] is downloaded without being asked for: at once, and after a failure an hour later at
+    /// the earliest, as a check may come with every song.
+    static func triesByItself(_ version: String, last: (version: String, at: Date)?, now: Date = Date()) -> Bool {
+        guard let last, last.version == version else { return true }
+        return now.timeIntervalSince(last.at) >= 3600
     }
 
     private static func numbers(_ version: String) -> [Int] {

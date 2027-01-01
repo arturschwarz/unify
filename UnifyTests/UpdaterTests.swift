@@ -28,6 +28,14 @@ final class UpdaterTests: XCTestCase {
          "assets": assets.map { ["name": $0, "browser_download_url": "https://github.com/arturschwarz/unify/releases/download/\(tag)/\($0)"] }]
     }
 
+    func testAFailedDownloadIsNotTriedByItselfWithEverySong() {
+        let now = Date()
+        XCTAssertTrue(UpdateRules.triesByItself("1.3.0", last: nil, now: now))
+        XCTAssertFalse(UpdateRules.triesByItself("1.3.0", last: ("1.3.0", now.addingTimeInterval(-60)), now: now))
+        XCTAssertTrue(UpdateRules.triesByItself("1.3.0", last: ("1.3.0", now.addingTimeInterval(-3600)), now: now))
+        XCTAssertTrue(UpdateRules.triesByItself("1.4.0", last: ("1.3.0", now), now: now), "another version at once")
+    }
+
     func testVersionsCompareNumberByNumber() {
         XCTAssertTrue(UpdateRules.isNewer("1.3.0", than: "1.2.0"))
         XCTAssertTrue(UpdateRules.isNewer("1.10.0", than: "1.9.2"), "not as text")

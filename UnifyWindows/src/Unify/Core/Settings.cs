@@ -25,6 +25,8 @@ public static class Preferences
     public const string Crossfade = "player.crossfade";
     /// Whether Unify stays in the system tray and plays on when its window is closed. On unless turned off.
     public const string RunsInBackground = "app.runsInBackground";
+    /// Whether a new version is downloaded by itself, ready for a restart. Off unless turned on.
+    public const string DownloadsUpdates = "update.automatic";
     public const string OnboardingDone = "onboarding.done";
     /// The main window's place and size when it was last closed.
     public const string Window = "window";
@@ -104,5 +106,6 @@ public static class Prefs
     public static readonly Setting<bool> VideoByDefault = new(Preferences.VideoByDefault, false);
     public static readonly Setting<bool> ResumeAtLaunch = new(Preferences.ResumeAtLaunch, false);
     public static readonly Setting<bool> RunsInBackground = new(Preferences.RunsInBackground, true);
+    public static readonly Setting<bool> DownloadsUpdates = new(Preferences.DownloadsUpdates, false);
     public static readonly Setting<double> Crossfade = new(Preferences.Crossfade, 0);
 }

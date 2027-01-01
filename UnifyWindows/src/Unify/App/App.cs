@@ -147,6 +147,8 @@ public static class Program
         TaskScheduler.UnobservedTaskException += (_, error) => { Log.Note("unobserved: " + error.Exception.InnerException?.Message); error.SetObserved(); };
         // A downloaded version, putting itself in place of the one that started it.
         if (UpdateInstaller.Handles(args)) return;
+        // A version that may not be changed where it is, and was updated elsewhere.
+        if (UpdateInstaller.HandsOver(args)) return;
         EventWaitHandle? reopen = null;
         if (OperatingSystem.IsWindows())
         {

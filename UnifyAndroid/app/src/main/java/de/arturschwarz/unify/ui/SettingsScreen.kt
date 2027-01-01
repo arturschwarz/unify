@@ -139,6 +139,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     var resume by remember { mutableStateOf(Prefs.bool(Preferences.RESUME_AT_LAUNCH)) }
     var crossfade by remember { mutableDoubleStateOf(Prefs.double(Preferences.CROSSFADE)) }
     var video by remember { mutableStateOf(Prefs.bool(Preferences.VIDEO_BY_DEFAULT)) }
+    var updates by remember { mutableStateOf(Prefs.bool(Preferences.DOWNLOADS_UPDATES)) }
     var clearingHistory by remember { mutableStateOf(false) }
     var removingDownloads by remember { mutableStateOf(false) }
     val manifest = Downloads.manifest
@@ -223,6 +224,13 @@ fun SettingsScreen(onBack: () -> Unit) {
             HorizontalDivider(color = palette.separator)
             Text("Clear History…", color = if (model.history.plays.isEmpty()) palette.secondary else MaterialTheme.colorScheme.error,
                 modifier = Modifier.fillMaxWidth().clickable(enabled = model.history.plays.isNotEmpty()) { clearingHistory = true }.padding(16.dp))
+        }
+        section("Updates", "A new version is then downloaded in the background while Unify is open, except over mobile data. To install it, tap Restart at the top of this page.") {
+            ToggleRow("Download new versions automatically", updates) {
+                updates = it
+                Prefs.setBool(Preferences.DOWNLOADS_UPDATES, it)
+                if (it) Updater.checkSoon()
+            }
         }
         section("About") {
             SettingRow("Version", BuildConfig.VERSION_NAME)

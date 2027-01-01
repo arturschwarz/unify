@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import de.arturschwarz.unify.app.AppModel
 import de.arturschwarz.unify.app.HomePicks
 import de.arturschwarz.unify.app.Page
+import de.arturschwarz.unify.app.Updater
 import de.arturschwarz.unify.core.Music
 import de.arturschwarz.unify.core.MusicKind
 import kotlinx.coroutines.launch
@@ -76,6 +77,7 @@ fun HomeScreen() {
         PullToRefreshBox(isRefreshing = refreshing, onRefresh = {
             scope.launch {
                 refreshing = true
+                Updater.checkSoon()
                 model.home.refresh(force = true)
                 refreshing = false
             }

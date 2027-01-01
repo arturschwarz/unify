@@ -69,6 +69,8 @@ enum Preferences {
     static let crossfade = "player.crossfade"
     /// Whether the Mac app stays in the menu bar and plays on when its windows are closed. On unless turned off.
     static let runsInBackground = "app.runsInBackground"
+    /// Whether a new version is downloaded by itself, ready for a restart. Off unless turned on.
+    static let downloadsUpdates = "update.automatic"
     /// Whether the introduction shown at the first launch was finished or skipped.
     static let onboardingDone = "onboarding.done"
 }

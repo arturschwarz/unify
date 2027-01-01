@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -20,6 +21,7 @@ import de.arturschwarz.unify.BuildConfig
 import de.arturschwarz.unify.MainActivity
 import de.arturschwarz.unify.R
 import de.arturschwarz.unify.core.Http
+import de.arturschwarz.unify.core.Preferences
 import de.arturschwarz.unify.core.Prefs
 import de.arturschwarz.unify.core.objects
 import de.arturschwarz.unify.core.parseJSONObject
@@ -97,6 +99,8 @@ object Updater {
     private var started = false
     /** A check under way: another is not started beside it. */
     private var checking = false
+    /** The version last downloaded without being asked for, and when it was tried. */
+    private var tried: Pair<String, Long>? = null
     /**
      * The latest release as GitHub last gave it, with its ETag. Asked again with it, an unchanged release
      * answers 304, which GitHub does not count against the hourly limit for requests without an account.
@@ -144,7 +148,7 @@ object Updater {
         if (release != null && kept) state = UpdateState.Ready(release, apk(release)) else Prefs.remove(READY_KEY)
     }
 
-    /** Checks once, without waiting for it: when Unify comes to the front. */
+    /** Checks once, without waiting for it: when Unify comes to the front, a song starts or Home is refreshed. */
     fun checkSoon() {
         if (started) scope.launch { check() }
     }
@@ -156,6 +160,17 @@ object Updater {
      * waits for a restart; a check that fails changes nothing.
      */
     suspend fun check() {
+        askForRelease()
+        // By itself, if that is chosen in Settings, and not over mobile data.
+        val release = (state as? UpdateState.Available)?.release ?: return
+        val now = System.currentTimeMillis()
+        if (!Prefs.bool(Preferences.DOWNLOADS_UPDATES) || !UpdateRules.triesByItself(release.version, tried, now)) return
+        if (context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) return
+        tried = release.version to now
+        download(byItself = true)
+    }
+
+    private suspend fun askForRelease() {
         if (checking || state is UpdateState.Downloading || state is UpdateState.Installing) return
         checking = true
         try {
@@ -197,8 +212,11 @@ object Updater {
 
     // Downloading
 
-    /** Downloads the release's APK and checks it, ready for a restart. */
-    fun download() {
+    /**
+     * Downloads the release's APK and checks it, ready for a restart. A download that Unify started
+     * [byItself] fails quietly: the update is offered as before.
+     */
+    fun download(byItself: Boolean = false) {
         val release = when (val current = state) {
             is UpdateState.Available -> current.release
             is UpdateState.Failed -> current.release
@@ -220,7 +238,7 @@ object Updater {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                UpdateState.Failed(release, failure.message ?: "The update could not be downloaded.")
+                if (byItself) UpdateState.Available(release) else UpdateState.Failed(release, failure.message ?: "The update could not be downloaded.")
             }
         }
     }
@@ -435,6 +453,13 @@ object UpdateNotice {
 
 /** The rules of updating, apart from the network, the disk and Android. */
 object UpdateRules {
+    /**
+     * Whether [version] is downloaded without being asked for: at once, and after a failure an hour later
+     * at the earliest, as a check may come with every song.
+     */
+    fun triesByItself(version: String, last: Pair<String, Long>?, now: Long): Boolean =
+        last == null || last.first != version || now - last.second >= 3_600_000
+
     /** Whether version [a] comes after [b], number by number ("1.10.0" after "1.9.2"). */
     fun isNewer(a: String, b: String): Boolean {
         val first = numbers(a)

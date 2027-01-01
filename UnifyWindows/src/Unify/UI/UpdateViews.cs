@@ -15,10 +15,10 @@ public static class UpdateButton
         var updater = Updater.Shared;
         return updater.State switch
         {
-            UpdateState.Available(var release) => Button("arrow.circle.fill", Look.Ink, $"Unify {release.Version} is available. Click to download it.", updater.Download, size),
+            UpdateState.Available(var release) => Button("arrow.circle.fill", Look.Ink, $"Unify {release.Version} is available. Click to download it.", () => updater.Download(), size),
             UpdateState.Downloading(var release) => Ring(release.Version, size),
             UpdateState.Ready(var release, _) => Button("refresh", Look.Ink, $"Unify {release.Version} is ready. Click to restart Unify with it.", updater.InstallAndRelaunch, size),
-            UpdateState.Failed(var release, var message) => Button("exclamation.fill", Look.Current.Orange, $"Unify {release.Version} could not be installed: {message} Click to try again.", updater.Download, size),
+            UpdateState.Failed(var release, var message) => Button("exclamation.fill", Look.Current.Orange, $"Unify {release.Version} could not be installed: {message} Click to try again.", () => updater.Download(), size),
             _ => null,
         };
     });

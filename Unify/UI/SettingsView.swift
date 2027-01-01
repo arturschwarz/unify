@@ -31,6 +31,7 @@ struct SettingsView: View {
     @AppStorage(Preferences.crossfade) private var crossfade = 0.0
     @AppStorage(Preferences.resumeAtLaunch) private var resumeAtLaunch = false
     @AppStorage(Preferences.runsInBackground) private var runsInBackground = true
+    @AppStorage(Preferences.downloadsUpdates) private var downloadsUpdates = false
     @State private var clearingHistory = false
 
     var body: some View {
@@ -128,6 +129,13 @@ struct SettingsView: View {
                     Button("Clear History…", role: .destructive) { clearingHistory = true }
                         .disabled(model.history.plays.isEmpty)
                 }
+            }
+
+            SettingsGroup(title: "Updates", footer: "A new version is then downloaded in the background while Unify is open. To install it, click the button next to your profile picture, which restarts Unify.") {
+                SettingsToggle("Download new versions automatically", isOn: $downloadsUpdates)
+            }
+            .onChange(of: downloadsUpdates) { _, on in
+                if on { Updater.shared.checkSoon() }
             }
 
             SettingsGroup(title: "About") {

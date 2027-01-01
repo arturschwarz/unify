@@ -109,6 +109,10 @@ public static class SettingsPages
                 Form.Row("Home page rankings", Buttons.Push("Clear History…", () => Dialogs.Ask("Clear your listening history?", "The Home page forgets what you played. This cannot be undone.", "Clear History",
                     Model.History.Clear), destructive: true).Enabled(() => Model.History.Plays.Count > 0)),
             ]),
+            Form.Group("Updates", "A new version is then downloaded in the background while Unify is open. To install it, click the button next to your profile picture, which restarts Unify.", () =>
+            [
+                Form.Toggle("Download new versions automatically", () => Prefs.DownloadsUpdates.Value, value => { Prefs.DownloadsUpdates.Value = value; if (value) Updater.Shared.CheckSoon(); }),
+            ]),
             Form.Group("About", null, () =>
             [
                 Form.Value("Version", Updater.CurrentVersion), Form.Row("Introduction", Buttons.Push("Show Introduction", Model.ShowOnboarding)),
